@@ -314,6 +314,30 @@ func daemonToolHandlersFor(base string, defLimit int, cv clientView) toolHandler
 			res, _ := json.Marshal(out)
 			return mcp.NewToolResultText(string(res)), nil
 		},
+
+		cite: func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			docID, err := req.RequireString("doc_id")
+			if err != nil {
+				return mcp.NewToolResultError("doc_id is required"), nil
+			}
+			body := map[string]any{
+				"doc_id":  docID,
+				"index":   cv.read(req.GetString("index", "")),
+				"session": req.GetString("session", ""),
+			}
+			b, err := daemonPostJSON(base, "/api/cite", body)
+			if err != nil {
+				return mcp.NewToolResultErrorFromErr("cite", err), nil
+			}
+			var out struct {
+				Recorded bool `json:"recorded"`
+			}
+			if err := json.Unmarshal(stripSchema(b), &out); err != nil {
+				return mcp.NewToolResultText(string(stripSchema(b))), nil
+			}
+			res, _ := json.Marshal(map[string]any{"recorded": out.Recorded})
+			return mcp.NewToolResultText(string(res)), nil
+		},
 	}
 }
 

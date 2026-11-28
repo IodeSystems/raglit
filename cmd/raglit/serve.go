@@ -87,6 +87,7 @@ type toolHandlers struct {
 	forget        server.ToolHandlerFunc
 	branchList    server.ToolHandlerFunc
 	branchDiff    server.ToolHandlerFunc
+	cite          server.ToolHandlerFunc
 }
 
 // addRaglitTools registers the tool definitions once, backed by the given
@@ -317,6 +318,30 @@ func addRaglitTools(s *server.MCPServer, h toolHandlers) {
 			h.branchDiff,
 		)
 	}
+	if h.cite != nil {
+		s.AddTool(
+			mcp.NewTool("cite",
+				mcp.WithDescription(
+					"Record that the answer you are writing CITED a document. The document id "+
+						"(`doc_id`) is the one a search hit carries — cite the document, not a "+
+						"fragment. `index` is the index the hit came from; `session` is the "+
+						"session that ran the search, so the quality log can join the citation "+
+						"back to the originating search. Returns {recorded: true}."),
+				mcp.WithString("doc_id", mcp.Required(), mcp.Description("document path (the doc_id from a search hit)")),
+				mcp.WithString("index", mcp.Description("index name; empty = the default index")),
+				mcp.WithString("session", mcp.Description("session id that ran the search; empty = no session")),
+				mcp.WithOutputSchema[citeOutSchema](),
+				mcp.WithReadOnlyHintAnnotation(false),
+			),
+			h.cite,
+		)
+	}
+}
+
+// citeOutSchema is the output shape of the cite tool: a single boolean
+// confirming the citation was recorded in the quality log.
+type citeOutSchema struct {
+	Recorded bool `json:"recorded"`
 }
 
 // selectIndexes resolves the `index` argument to a concrete set of names: empty

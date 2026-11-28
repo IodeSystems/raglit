@@ -51,6 +51,11 @@ index can search by meaning. When it is false, search is by exact words.
 their contract. `ingest` by path needs the admin key, or a project key under a root
 it was granted.
 
+`cite {doc_id, index?, session?}` records that the answer cited a document. It is a
+write tool (`readOnlyHint: false`) and carries an output schema:
+`{recorded: true}`. It does not touch the index; it writes a quality-log line that
+lets `JoinFetchesToSearch` mark the hit "cited" rather than "fetched".
+
 `upload` and `manage_project` are served on `/mcp/<project>`, and on stdio only with
 `raglit mcp --manage`. They are described in the tools themselves.
 

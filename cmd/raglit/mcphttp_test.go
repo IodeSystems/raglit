@@ -1087,3 +1087,160 @@ func TestMCP_QueryFields_ReturnsDocumentsWithFields(t *testing.T) {
 		t.Errorf("query_fields: %s", out)
 	}
 }
+
+// TestMCP_CiteToolReturnsConfirmation: calling cite with a doc_id records the
+// citation and returns a confirmation naming the doc_id.
+func TestMCP_CiteToolReturnsConfirmation(t *testing.T) {
+	d := newMCPDaemon(t)
+	c, err := mcpSession(t, d.srv.URL+"/mcp/other", d.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docID := "file:///other__secret.md"
+	out, isErr := mcpCall(t, c, "cite", map[string]any{"doc_id": docID, "index": "secret"})
+	if isErr {
+		t.Fatalf("cite: %s", out)
+	}
+	var r struct {
+		Recorded bool `json:"recorded"`
+	}
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatalf("cite output not JSON: %s", out)
+	}
+	if !r.Recorded {
+		t.Errorf("cite: recorded=false: %s", out)
+	}
+}
+
+// TestMCP_CiteToolQualityLogCited: a citation recorded through the cite tool
+// marks the hit "cited" (not "fetched" or "never_touched") in
+// JoinFetchesToSearch, when the quality log is on.
+func TestMCP_CiteToolQualityLogCited(t *testing.T) {
+	d := newMCPDaemon(t)
+
+	// Enable the quality log for the "other" project.
+	home := raglit.Home(t.TempDir())
+	if err := home.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, _ := raglit.LoadConfig(home)
+	cfg.Project = "other"
+	cfg.QualityLog.On = true
+	cfg.QualityLog.MaxBytes = 4096
+	if err := raglit.SaveConfig(home, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.watch.Add(string(home)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wire up the quality log registry so the daemon's search/cite hooks
+	// can record events, as httpd.go does in production.
+	d.watch.quality = newQualityLogRegistry()
+	d.watch.quality.setHomeResolver(d.watch.ProjectHome)
+
+	c, err := mcpSession(t, d.srv.URL+"/mcp/other", d.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Search so a search event is recorded.
+	out, isErr := mcpCall(t, c, "search", map[string]any{"query": "walrus", "session": "sess-cite"})
+	if isErr {
+		t.Fatalf("search: %s", out)
+	}
+	var s struct {
+		Hits []struct {
+			DocID string `json:"doc_id"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(out), &s); err != nil {
+		t.Fatalf("search output not JSON: %s", out)
+	}
+	if len(s.Hits) == 0 {
+		t.Fatalf("no hits: %s", out)
+	}
+	docID := s.Hits[0].DocID
+
+	// Cite the document.
+	citeOut, isErr := mcpCall(t, c, "cite", map[string]any{"doc_id": docID, "index": "secret", "session": "sess-cite"})
+	if isErr {
+		t.Fatalf("cite: %s", citeOut)
+	}
+
+	// Read the quality log and resolve fates.
+	data, err := os.ReadFile(home.QualityLogPath())
+	if err != nil {
+		t.Fatalf("quality log file: %v", err)
+	}
+	var events []raglit.QualityEvent
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var ev raglit.QualityEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("log line: %v: %s", err, line)
+		}
+		events = append(events, ev)
+	}
+	joins := raglit.JoinFetchesToSearch(events)
+	if len(joins) == 0 {
+		t.Fatal("no search joins")
+	}
+	cited := false
+	for _, j := range joins {
+		for _, h := range j.Hits {
+			if h.DocID == docID {
+				if h.Fate != "cited" {
+					t.Errorf("hit %q fate = %q, want cited", docID, h.Fate)
+				}
+				cited = true
+			}
+		}
+	}
+	if !cited {
+		t.Errorf("document %q not found in search joins", docID)
+	}
+}
+
+// TestMCP_CiteToolWriteAnnotation: the cite tool carries an output schema and
+// a write annotation (readOnlyHint: false), not read-only.
+func TestMCP_CiteToolWriteAnnotation(t *testing.T) {
+	d := newMCPDaemon(t)
+	c, err := mcpSession(t, d.srv.URL+"/mcp/other", d.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := c.ListTools(context.Background(), mcp.ListToolsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cite mcp.Tool
+	found := false
+	for _, tl := range tools.Tools {
+		if tl.Name == "cite" {
+			cite = tl
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("cite tool not found")
+	}
+
+	// Output schema is present and has properties.
+	if cite.OutputSchema.Properties == nil {
+		t.Error("cite tool output schema has no properties")
+	}
+	if _, ok := cite.OutputSchema.Properties["recorded"]; !ok {
+		t.Errorf("cite tool output schema missing 'recorded': %v", cite.OutputSchema.Properties)
+	}
+
+	// Write annotation: readOnlyHint is false.
+	if cite.Annotations.ReadOnlyHint == nil {
+		t.Error("cite tool annotations have no readOnlyHint")
+	} else if *cite.Annotations.ReadOnlyHint {
+		t.Error("cite tool readOnlyHint is true, want false")
+	}
+}
