@@ -361,6 +361,11 @@ type IndexConfig struct {
 	// policy to the corpus rather than to the command is the whole point — a
 	// strategy retyped as a flag is one that gets forgotten.
 	OCRStrategy string `json:"ocr_strategy,omitempty"`
+	// EmbedModel overrides the project's EmbedModel for THIS index's ingest.
+	// Empty → the project default (Config.EmbedModel), unchanged from today.
+	// The pattern is the same as OCRStrategy: a per-index field that resolves
+	// at use time (EmbedModelFor), falling back to the project default.
+	EmbedModel string `json:"embed_model,omitempty"`
 }
 
 // Root is a source directory, optionally with its own include/ignore overriding
@@ -564,6 +569,21 @@ func (c Config) StrategyFor(index string) StrategyConfig {
 	}
 	s, _ := c.StrategyNamed(c.OCR.Strategy)
 	return s
+}
+
+// EmbedModelFor resolves the embed model one index's ingest uses: the index's
+// own choice (indexes.<name>.embed_model), else the project default
+// (Config.EmbedModel), else "" (no embed model: lexical-only, today's
+// behavior for a project with none configured).
+//
+// Same pattern as StrategyFor: the per-index field is consulted at use time and
+// falls back to the project default when absent, so an index that does not set
+// embed_model keeps the project default, unchanged from today.
+func (c Config) EmbedModelFor(index string) string {
+	if ic, ok := c.Indexes[index]; ok && ic.EmbedModel != "" {
+		return ic.EmbedModel
+	}
+	return c.EmbedModel
 }
 
 // StrategyForPage selects the read policy in force for one page: the first

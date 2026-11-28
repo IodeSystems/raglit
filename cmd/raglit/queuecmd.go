@@ -67,7 +67,17 @@ func expandIngestTargets(args []string) ([]string, error) {
 // buildWorker fills raglit.Models from the home's config and the flags, and
 // builds the index's worker from it (raglit.NewWorker).
 func buildWorker(store *raglit.Store, lf *llmFlags, home raglit.Home, pool *raglit.Pool) *raglit.Worker {
-	return raglit.NewWorker(store, lf.models(home), pool)
+	m := lf.models(home)
+	// Per-index embed model (indexes.<name>.embed_model): the index's own
+	// choice when it sets one, else the project default already in m. NewWorker
+	// sets this on the store, which is what ingest embeds with. An index that
+	// sets none keeps the project default, unchanged.
+	if home != "" {
+		if cfg, _, err := raglit.LoadConfig(home); err == nil {
+			m.Embed.Model = cfg.EmbedModelFor(store.IndexName())
+		}
+	}
+	return raglit.NewWorker(store, m, pool)
 }
 
 // runIngest queues targets on the daemon. With --wait it also waits until the

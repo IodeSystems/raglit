@@ -81,6 +81,11 @@ type Store struct {
 	path     string
 	home     Home
 	withHome bool
+	// indexName is this store's name within its home ("default", or the named
+	// index). Set by OpenIndex; empty for a bare Open (":memory:" / raw path),
+	// which has no home and no per-index config. Config lookups by index
+	// (EmbedModelFor, StrategyFor) key on this.
+	indexName string
 	// embedder, when set, embeds fragments on ingest and queries for vector and
 	// hybrid search; nil → lexical only. Atomic for the same reason as
 	// identifier: a reembed swaps it while an ingest or a search on another
@@ -744,6 +749,10 @@ func OpenIndex(home Home, name string) (*Store, error) {
 	}
 	s.home = home
 	s.withHome = true
+	if name == "" {
+		name = "default"
+	}
+	s.indexName = name
 	// Config decides the sidecars raglit may write into the corpus — the
 	// transcription and the attachment directory — per index if it says so and
 	// project-wide otherwise. Read here because this is where a Store learns which
@@ -751,11 +760,7 @@ func OpenIndex(home Home, name string) (*Store, error) {
 	// the same silent gap that made three earlier fixes no-ops.
 	if cfg, _, err := LoadConfig(home); err == nil {
 		s.extractEmailAttachments = cfg.ExtractEmailAttachments
-		key := name
-		if key == "" {
-			key = "default"
-		}
-		if ic, ok := cfg.Indexes[key]; ok {
+		if ic, ok := cfg.Indexes[s.indexName]; ok {
 			if ic.ExtractEmailAttachments {
 				s.extractEmailAttachments = true
 			}
@@ -763,6 +768,12 @@ func OpenIndex(home Home, name string) (*Store, error) {
 	}
 	return s, nil
 }
+
+// IndexName returns this store's name within its home ("default" for the
+// primary index, the given name for a named index). Empty for a store opened
+// with a bare path (no home): such a store has no per-index config to resolve
+// against.
+func (s *Store) IndexName() string { return s.indexName }
 
 // Close releases the underlying database.
 func (s *Store) Close() error {

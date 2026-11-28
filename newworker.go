@@ -329,6 +329,20 @@ func TesseractOnlyOCR(oc OCRConfig) *OCR {
 //
 // It also sets the store's identifier. pool, when non-nil, enables the
 // cross-index pool (daemon only). m.Channels must be set (Models.Channels).
+// setEmbedderFromModels sets store's ingest embedder from the resolved model
+// in m: m.Embed.Model is the per-index choice (Config.EmbedModelFor, falling
+// back to the project default when the index sets none), and the store's
+// embedder is what ingest embeds with. A nil store or an empty model leaves
+// the store as-is (the registry's project-default embedder, when one is set).
+// Factored from NewWorker so the resolution can be asserted without the
+// endpoint probe NewWorker performs.
+func setEmbedderFromModels(store *Store, m Models) {
+	if store == nil || m.Embed.Model == "" {
+		return
+	}
+	store.SetEmbedder(m.Embedder())
+}
+
 func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 	m.Channels = m.channels()
 	w := &Worker{Store: store, Code: m.Code}
@@ -365,6 +379,15 @@ func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 		if embedLimitTokens > 0 {
 			log.Printf("raglit: embed limit model=%s %d tokens (exact counting: %v)",
 				m.Embed.Model, embedLimitTokens, embedCounter != nil)
+		}
+		// Set the store's embedder from the probe client: one client, one
+		// Configure call. The client is wrapped with the model's admission
+		// channel and the OnUsage report, same as Models.Embedder.
+		if store != nil {
+			ec.OnRetry = m.Channels.Observe(m.Embed.Model, ec.OnRetry)
+			store.SetEmbedder(NewEmbedder(
+				m.UsageVector(m.Channels.GateVector(ec, m.Embed.Model)),
+				m.Embed.Model))
 		}
 	}
 	w.Frag = FragConfig{
