@@ -335,7 +335,7 @@ func daemonToolHandlersFor(base string, defLimit int, cv clientView) toolHandler
 			if err := json.Unmarshal(stripSchema(b), &out); err != nil {
 				return mcp.NewToolResultText(string(stripSchema(b))), nil
 			}
-			res, _ := json.Marshal(map[string]any{"recorded": out.Recorded})
+			res, _ := json.Marshal(map[string]any{"recorded": out.Recorded, "doc_id": docID})
 			return mcp.NewToolResultText(string(res)), nil
 		},
 	}

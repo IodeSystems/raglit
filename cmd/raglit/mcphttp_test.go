@@ -1102,13 +1102,17 @@ func TestMCP_CiteToolReturnsConfirmation(t *testing.T) {
 		t.Fatalf("cite: %s", out)
 	}
 	var r struct {
-		Recorded bool `json:"recorded"`
+		Recorded bool   `json:"recorded"`
+		DocID    string `json:"doc_id"`
 	}
 	if err := json.Unmarshal([]byte(out), &r); err != nil {
 		t.Fatalf("cite output not JSON: %s", out)
 	}
 	if !r.Recorded {
 		t.Errorf("cite: recorded=false: %s", out)
+	}
+	if r.DocID != docID {
+		t.Errorf("cite: doc_id = %q, want %q", r.DocID, docID)
 	}
 }
 

@@ -326,7 +326,7 @@ func addRaglitTools(s *server.MCPServer, h toolHandlers) {
 						"(`doc_id`) is the one a search hit carries — cite the document, not a "+
 						"fragment. `index` is the index the hit came from; `session` is the "+
 						"session that ran the search, so the quality log can join the citation "+
-						"back to the originating search. Returns {recorded: true}."),
+						"back to the originating search. Returns {recorded: true, doc_id: ...}."),
 				mcp.WithString("doc_id", mcp.Required(), mcp.Description("document path (the doc_id from a search hit)")),
 				mcp.WithString("index", mcp.Description("index name; empty = the default index")),
 				mcp.WithString("session", mcp.Description("session id that ran the search; empty = no session")),
@@ -338,10 +338,11 @@ func addRaglitTools(s *server.MCPServer, h toolHandlers) {
 	}
 }
 
-// citeOutSchema is the output shape of the cite tool: a single boolean
-// confirming the citation was recorded in the quality log.
+// citeOutSchema is the output shape of the cite tool: a boolean confirming the
+// citation was recorded in the quality log, and the document id it names.
 type citeOutSchema struct {
-	Recorded bool `json:"recorded"`
+	Recorded bool   `json:"recorded"`
+	DocID    string `json:"doc_id"`
 }
 
 // selectIndexes resolves the `index` argument to a concrete set of names: empty
