@@ -4,9 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
+	"time"
 )
 
 // What is wrong with this corpus, in one answer.
@@ -98,6 +102,17 @@ const (
 	// entire, and it dropped a 1972 chain-of-title entry with it. The trade is
 	// only sound while the partial is FINDABLE, which is what this row is for.
 	ProblemPartialPage ProblemKind = "page-partial"
+	// ProblemEndpointDown — a configured model endpoint answered down.
+	//
+	// N documents each reporting the same 503 is one fact rendered N times. A
+	// probe of the configured endpoint says it once, and says the right thing:
+	// the ENDPOINT is down, not every document that happened to call it. This is
+	// produced by a probe (ProbeEndpoints), not a scan of the store — it is the
+	// only kind here that is about the SETUP, not the corpus.
+	//
+	// Recovery is natural: the probe runs on every request and a 200 yields
+	// nothing, so the problem is present exactly while the next probe fails.
+	ProblemEndpointDown ProblemKind = "endpoint-down"
 	// ProblemEmptySource — the file is there and it is zero bytes.
 	//
 	// Reported rather than failed, because having no content is a fact about the
@@ -561,4 +576,78 @@ func documentFileIsGone(p Problem) bool {
 	}
 	_, err := os.Stat(path)
 	return os.IsNotExist(err)
+}
+
+// ProbeEndpoints returns one Problem per CONFIGURED model endpoint that is down.
+//
+// This is the counterpart to Problems for the SETUP rather than the corpus: a
+// down gateway would otherwise surface as one 503 problem per document that
+// called it, which is one fact rendered N times. A probe says it once. The
+// caller runs it on every /api/problems request, so a 200 yields nothing and
+// the problem is present exactly while the endpoint answers down.
+//
+// A 5xx, 401, 403 or a connection failure is "down" for a model gateway: a 401/
+// 403 proves the process is up but refusing the bearer, which is exactly the
+// state in which embed calls fail. Other answers (200, an unlisted 4xx) mean the
+// endpoint is serving, and yield nothing.
+func ProbeEndpoints(ctx context.Context, cfg *Config) []Problem {
+	// base → bearer key. A keyed endpoint that answers 401 to a bare GET is
+	// serving, not down, so the probe must carry the same token the client
+	// sends: fetchModels in cmd/raglit/models.go does exactly this.
+	urls := map[string]string{}
+	add := func(b, key string) {
+		if b = strings.TrimRight(strings.TrimSpace(b), "/"); b != "" {
+			if _, ok := urls[b]; !ok {
+				urls[b] = key
+			}
+		}
+	}
+	add(cfg.BaseURL, cfg.APIKey)
+	add(cfg.AudioBaseURL, cfg.APIKey)
+	for _, p := range cfg.Providers {
+		add(p.BaseURL, p.Key())
+	}
+	var out []Problem
+	for base, key := range urls {
+		if p, down := probeOne(ctx, base, key); down {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Subject < out[j].Subject })
+	return out
+}
+
+// probeOne probes one base URL and reports whether it is down.
+//
+// A 5xx, 401, 403, or connection error means the endpoint is down; a 200
+// (or any other 2xx/4xx) means it is reachable and no problem is returned.
+// The key is sent as a bearer token so that a keyed endpoint answering 401 to
+// an UNAUTHENTICATED request is not mistaken for down.
+func probeOne(ctx context.Context, base, key string) (Problem, bool) {
+	url := base
+	if strings.HasSuffix(base, "/v1") {
+		url = base + "/models"
+	}
+	c, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(c, http.MethodGet, url, nil)
+	if err != nil {
+		return Problem{Kind: ProblemEndpointDown, Subject: base, Detail: err.Error()}, true
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return Problem{Kind: ProblemEndpointDown, Subject: base, Detail: "connection refused: " + err.Error()}, true
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode >= 500, resp.StatusCode == http.StatusUnauthorized,
+		resp.StatusCode == http.StatusForbidden:
+		return Problem{Kind: ProblemEndpointDown, Subject: base,
+			Detail: fmt.Sprintf("HTTP %d", resp.StatusCode)}, true
+	default:
+		return Problem{}, false
+	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -740,5 +742,130 @@ func TestProblemsWithdrawnGroupSurvivesTheWithdrawalFilter(t *testing.T) {
 	}
 	if k := kinds(mustProblems(t, s)); k[ProblemWithdrawn] != 2 {
 		t.Errorf("withdrawn group = %d, want 2", k[ProblemWithdrawn])
+	}
+}
+
+// A down endpoint yields exactly one endpoint-down problem naming it; a
+// reachable endpoint yields none; when the endpoint recovers the next probe
+// yields none (the problem is gone).
+func TestProbeEndpointsReportsOneProblemPerDownEndpoint(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer down.Close()
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer up.Close()
+
+	// Recovery: down at first, then up.
+	var recupUp bool
+	recup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !recupUp {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer recup.Close()
+
+	cfg := &Config{
+		BaseURL:       down.URL,
+		AudioBaseURL:  up.URL,
+		Providers:     map[string]Provider{},
+	}
+	cfg.Providers["llm"] = Provider{BaseURL: recup.URL}
+
+	// Down now, up later.
+	ps := ProbeEndpoints(context.Background(), cfg)
+	if k := kinds(ps); k[ProblemEndpointDown] != 2 {
+		t.Fatalf("endpoint-down = %d, want 2 (down + recup)", k[ProblemEndpointDown])
+	}
+	// The reachable endpoint (up) produced nothing; the two problems name
+	// down and recup, sorted by subject.
+	subs := []string{}
+	for _, p := range ps {
+		subs = append(subs, p.Subject)
+	}
+	for _, want := range []string{down.URL, recup.URL} {
+		found := false
+		for _, s := range subs {
+			if s == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("problem subjects %v missing %s", subs, want)
+		}
+	}
+	for _, p := range ps {
+		if p.Subject == up.URL {
+			t.Errorf("reachable endpoint %s reported a problem", up.URL)
+		}
+	}
+
+	// Recovery: the endpoint comes back and the next probe reports nothing.
+	recupUp = true
+	ps2 := ProbeEndpoints(context.Background(), cfg)
+	if k := kinds(ps2); k[ProblemEndpointDown] != 1 {
+		t.Fatalf("after recovery endpoint-down = %d, want 1 (only down)", k[ProblemEndpointDown])
+	}
+	for _, p := range ps2 {
+		if p.Subject == recup.URL {
+			t.Errorf("recovered endpoint %s still reported", recup.URL)
+		}
+	}
+}
+
+func TestProbeEndpointsDedupesSharedBaseURL(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer down.Close()
+
+	cfg := &Config{
+		BaseURL:      down.URL,
+		AudioBaseURL: down.URL,
+		Providers:    map[string]Provider{"a": {BaseURL: down.URL}},
+	}
+	ps := ProbeEndpoints(context.Background(), cfg)
+	if k := kinds(ps); k[ProblemEndpointDown] != 1 {
+		t.Fatalf("endpoint-down = %d, want 1 for a deduped base URL", k[ProblemEndpointDown])
+	}
+}
+
+func TestProbeEndpointsSendsBearerToken(t *testing.T) {
+	const key = "sk-test-123"
+	// A keyed endpoint: 401 without the right bearer, 200 with it.
+	keyed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer keyed.Close()
+
+	cfg := &Config{
+		BaseURL:   keyed.URL,
+		APIKey:    key,
+		Providers: map[string]Provider{},
+	}
+	ps := ProbeEndpoints(context.Background(), cfg)
+	if k := kinds(ps); k[ProblemEndpointDown] != 0 {
+		t.Fatalf("endpoint-down = %d, want 0 (keyed endpoint with valid key is up)", k[ProblemEndpointDown])
+	}
+
+	// Same endpoint, no key in config: the probe sends no bearer, gets 401,
+	// and reports it down.
+	cfgNoKey := &Config{
+		BaseURL:   keyed.URL,
+		APIKey:    "",
+		Providers: map[string]Provider{},
+	}
+	ps2 := ProbeEndpoints(context.Background(), cfgNoKey)
+	if k := kinds(ps2); k[ProblemEndpointDown] != 1 {
+		t.Fatalf("endpoint-down = %d, want 1 (keyed endpoint without key is down)", k[ProblemEndpointDown])
 	}
 }
