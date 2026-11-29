@@ -157,6 +157,9 @@ type Config struct {
 	// (e.g. ~/doc indexed once under a project named "shared") are visible from
 	// every project that opts in — without duplicating them per project. Writes
 	// (ingest/branch) still target this project only. Empty → fully isolated.
+	// In scope mode (a client with no --project) the list is not consulted: a
+	// shared index is read only if it carries its own scope matching the caller's
+	// cwd, or is ambient.
 	Shared []string `json:"shared,omitempty"`
 	// Watch, when true, tells the daemon to keep this project's configured source
 	// roots fresh: after you register it (a `raglit sync` with watch:true, or

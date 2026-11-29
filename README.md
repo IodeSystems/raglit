@@ -262,7 +262,10 @@ indexed **once** under its own project (say `shared`), and other projects opt in
 reading it by listing that namespace in their config. A project's "search all"
 then spans its own indexes **plus** each shared namespace, and shared hits keep
 their `shared__` tag so you can see where they came from. No duplication per
-project. Address one specific index in a reachable namespace with
+project. In scope mode (a client with no `--project`) the `shared` list is not
+consulted: a shared index is read only if it carries its own scope matching the
+directory the search runs from, or is ambient. `--project P` is the explicit way
+to get the namespace-sharing behavior back. Address one specific index in a reachable namespace with
 **`--index <namespace>:<index>`** (e.g. `--index shared:handbook`) — for reads and
 for writes (so a project can contribute to a `shared` corpus); a bare `--index`
 name is always this project's own, and an unreachable namespace is refused (writes
