@@ -17,7 +17,9 @@ import (
 type ExplainReport struct {
 	// Kind is the document kind (pdf, text, image, …).
 	Kind string `json:"kind"`
-	// KindDecider says what determined the kind: "extension" or "content-type".
+	// KindDecider says what determined the kind: "extension" or "nothing".
+	// "nothing" for an extensionless URL: the pre-flight never fetches a
+	// content-type (that is the worker's job), so nothing decides the kind.
 	KindDecider string `json:"kind_decider"`
 	// Lane is the lane the document would take: "light" or "heavy".
 	Lane string `json:"lane"`
@@ -82,7 +84,7 @@ func Explain(ctx context.Context, reg *Registry, st *Store, in ExplainInput) (*E
 	kind := ClassifyDoc(in.URL, ct)
 	decider := "extension"
 	if ext == "" {
-		decider = "content-type"
+		decider = "nothing"
 	}
 	rep.Kind = kind.String()
 	rep.KindDecider = decider

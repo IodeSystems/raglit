@@ -90,6 +90,49 @@ func TestExplain_HashShortCircuits(t *testing.T) {
 	}
 }
 
+// TestExplain_ExtensionlessURL_SaysNothing proves that for a URL with no
+// extension the KindDecider is "nothing": the pre-flight never fetches a
+// content-type (that is the worker's job), so nothing in the explain path
+// decides the kind. It also covers the negative case — a URL WITH an
+// extension gets "extension".
+func TestExplain_ExtensionlessURL_SaysNothing(t *testing.T) {
+	reg := &Registry{}
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	// Extensionless URL: the decider must be "nothing".
+	rep, err := Explain(context.Background(), reg, s, ExplainInput{
+		URL: "https://example.com/report", Index: "default",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.KindDecider != "nothing" {
+		t.Errorf("extensionless URL KindDecider = %q, want %q", rep.KindDecider, "nothing")
+	}
+	// The kind is still decided (unknown), so the report is complete.
+	if rep.Kind == "" {
+		t.Error("extensionless URL: Kind empty")
+	}
+
+	// Extension URL: the decider is "extension" (the positive case).
+	rep, err = Explain(context.Background(), reg, s, ExplainInput{
+		URL: "https://example.com/report.pdf", Index: "default",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.KindDecider != "extension" {
+		t.Errorf("extension URL KindDecider = %q, want %q", rep.KindDecider, "extension")
+	}
+	if rep.Kind != "pdf" {
+		t.Errorf("extension URL Kind = %q, want pdf", rep.Kind)
+	}
+}
+
 // TestAnalyze_DumpsFragmentsAsStored proves that Analyze returns the
 // document's own fragments with their stored fields (text, ord, page,
 // page_spans, origin) intact, and that the identity fragment is identified
