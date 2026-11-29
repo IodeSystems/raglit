@@ -246,13 +246,43 @@ func (f *llmFlags) embedClientForProbe() *llm.Client {
 }
 
 func (f *llmFlags) embedder() *raglit.Embedder {
-	// Gated on the EMBED model's own channel, which is the change that lets
-	// embedding run while a transcription is in flight: they are different
-	// models, usually on different cards, and nothing about one bounds the other.
+	return f.embedderFor(*f.embedModel)
+}
+
+// embedderFor builds the text embedder for ONE model name, on the embed
+// model's own channel (see embedder). nil when no model is named. The per-index
+// embed model (Config.EmbedModelFor) resolves a name per index and hands it here:
+// the endpoint (URL, key) is the embed role's, only the model changes.
+func (f *llmFlags) embedderFor(model string) *raglit.Embedder {
+	if model == "" {
+		return nil
+	}
 	return raglit.Models{
-		Embed:    raglit.ModelRole{BaseURL: f.or(f.embed).url, APIKey: f.or(f.embed).key, Model: *f.embedModel},
+		Embed:    raglit.ModelRole{BaseURL: f.or(f.embed).url, APIKey: f.or(f.embed).key, Model: model},
 		Channels: f.chans,
 	}.Embedder()
+}
+
+// embedderForIndex resolves the embedder one index's re-embed (and ingest)
+// uses: the index's own embed model (Config.EmbedModelFor), else the project
+// default, else nil (lexical-only). The embedders are built once per distinct
+// model and cached, so a corpus with many indexes sharing a model pays one
+// build per model, not per index.
+func (f *llmFlags) embedderForIndex(home raglit.Home) func(index string) *raglit.Embedder {
+	cfg, _, _ := raglit.LoadConfig(home)
+	cache := map[string]*raglit.Embedder{}
+	return func(index string) *raglit.Embedder {
+		model := cfg.EmbedModelFor(index)
+		if model == "" {
+			return nil
+		}
+		if e, ok := cache[model]; ok {
+			return e
+		}
+		e := f.embedderFor(model)
+		cache[model] = e
+		return e
+	}
 }
 
 // buildImageEmbedder returns a figure IMAGE embedder from config (nomic-vision),

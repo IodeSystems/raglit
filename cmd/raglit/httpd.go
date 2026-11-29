@@ -142,8 +142,10 @@ func runHttpd(subcmd string, args []string) error {
 	ctx, work := runner.Start(context.Background())
 	defer runner.CutOff()
 	// Vectors from another embed model are dropped and rebuilt (reembed.go).
-	// The queue owns the order and the progress/priority surface.
-	reembedQueue = reembedBackfill(ctx, reg, emb)
+	// The queue owns the order and the progress/priority surface. The model is
+	// resolved per index: an index with its own embed_model re-embeds with it
+	// and only its own fragments; the rest keep the project default.
+	reembedQueue = reembedBackfill(ctx, reg, lf.embedderForIndex(cfgHome))
 	go backfillSourceStats(ctx, reg)
 	go reapSessionBranches(ctx, reg, cfgHome)
 	// Stay on the current source. Rebuilds immediately, then drains the queue
