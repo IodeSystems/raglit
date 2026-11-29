@@ -27,6 +27,16 @@ type Registry struct {
 	mu            sync.Mutex
 	stores        map[string]*Store
 	embedder      *Embedder
+	// embedderFor, when set, builds the embedder one index's SEARCH embeds
+	// its queries with. It takes the index name and resolves the model itself
+	// (Config.EmbedModelFor: the index's own embed_model, else the project
+	// default), so an index that names a model gets a query vector from that
+	// model, and an index that does not gets the project default — unchanged
+	// from today. It returns nil for an index that resolves to no model, in
+	// which case getLocked falls back to the registry's embedder (the project
+	// default), keeping such an index exactly as it was before. Set alongside
+	// SetEmbedder; without it every index shares the one embedder.
+	embedderFor func(indexName string) *Embedder
 	imageEmbedder ImageEmbedder
 	identifier    *Identifier
 	keys          *KeyStore // API tokens and session keys; nil = none
@@ -68,6 +78,20 @@ func (r *Registry) SetEmbedder(e *Embedder) {
 	for _, s := range r.stores {
 		s.SetEmbedder(e)
 	}
+}
+
+// SetEmbedderFor gives the registry the per-index search-embedder factory. It is
+// the search counterpart of the ingest path's per-index resolution
+// (Config.EmbedModelFor, applied by buildWorker): an index that names its own
+// embed_model embeds its queries with that model, and an index that does not
+// keeps the project default. It applies to indexes opened LATER and to ones
+// already open, so a factory set after startup re-resolves on next open. When
+// the factory returns nil for an index, getLocked falls back to the registry's
+// embedder.
+func (r *Registry) SetEmbedderFor(f func(indexName string) *Embedder) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.embedderFor = f
 }
 
 // SetImageEmbedder makes every index (already open or opened later) embed FIGURE
@@ -186,7 +210,17 @@ func (r *Registry) getLocked(name string) (*Store, error) {
 			return nil, err
 		}
 	}
-	if r.embedder != nil {
+	// Per-index search embedder: resolve this index's model and build its
+	// embedder, falling back to the registry's (project-default) embedder when
+	// the factory gives none. Without a factory every index shares the one
+	// project-default embedder — unchanged from before per-index models.
+	if r.embedderFor != nil {
+		if e := r.embedderFor(name); e != nil {
+			s.SetEmbedder(e)
+		} else if r.embedder != nil {
+			s.SetEmbedder(r.embedder)
+		}
+	} else if r.embedder != nil {
 		s.SetEmbedder(r.embedder)
 	}
 	if r.imageEmbedder != nil {

@@ -106,6 +106,12 @@ func runHttpd(subcmd string, args []string) error {
 	if *lf.embedModel != "" {
 		emb = lf.embedder()
 		reg.SetEmbedder(emb)
+		// Per-index search embed model (indexes.<name>.embed_model): an index
+		// that names its own model embeds its queries with it; one that does
+		// not keeps emb, the project default, unchanged. Mirrors the ingest
+		// path's resolution (buildWorker). Without this every index's search
+		// query embeds with the single project-default model above.
+		reg.SetEmbedderFor(lf.searchEmbedderFor(cfgHome))
 	} else if *embed {
 		return lf.requireEmbed()
 	}

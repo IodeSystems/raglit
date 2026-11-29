@@ -168,3 +168,116 @@ func TestIngestKeepsProjectDefaultEmbedModel(t *testing.T) {
 		t.Fatal("no fragments were embedded")
 	}
 }
+
+// searchFactory is the per-index search-embedder factory wired the way the
+// daemon does it (llmFlags.searchEmbedderFor): resolve the index's model, build an
+// embedder for a non-default model, else return nil so the store falls back to
+// the registry's project-default embedder. It records each built embedder's
+// client so a test can see which model embedded a query.
+func searchFactory(cfg Config) (func(string) *Embedder, map[string]*recordingVecClient) {
+	recs := map[string]*recordingVecClient{}
+	return func(name string) *Embedder {
+		model := cfg.EmbedModelFor(name)
+		if model == "" || model == cfg.EmbedModel {
+			return nil
+		}
+		rec := &recordingVecClient{}
+		recs[model] = rec
+		return NewEmbedder(rec, model)
+	}, recs
+}
+
+// Composition: an index with embed_model set uses that model for the SEARCH
+// query. The registry's per-index factory (SetEmbedderFor) resolves the index's
+// model and builds its embedder, getLocked sets it on the store, and VecSearch
+// embeds the query with it — not the project default the registry also carries.
+func TestSearchUsesPerIndexEmbedModel(t *testing.T) {
+	home := t.TempDir()
+	cfg := Config{
+		EmbedModel: "project-emb",
+		Indexes: map[string]IndexConfig{
+			"records": {EmbedModel: "records-emb"},
+		},
+	}
+	if err := SaveConfig(Home(home), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := OpenRegistry(Home(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+
+	// The project-default embedder, as the daemon sets it on the registry.
+	projectRec := &recordingVecClient{}
+	reg.SetEmbedder(NewEmbedder(projectRec, "project-emb"))
+	// The per-index factory, as the daemon builds it.
+	factory, recs := searchFactory(cfg)
+	reg.SetEmbedderFor(factory)
+
+	st, err := reg.Get("records")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emb := st.textEmbedder()
+	if emb == nil || emb.Model != "records-emb" {
+		t.Fatalf("store search embedder = %v, want model records-emb", emb)
+	}
+	if _, err := st.VecSearch(context.Background(), "walrus hunt", 5); err != nil {
+		t.Fatal(err)
+	}
+	// The query is embedded by the per-index model, not the project default.
+	if got := recs["records-emb"].take(); len(got) == 0 {
+		t.Fatal("the per-index model embedded no query")
+	}
+	if got := projectRec.take(); len(got) != 0 {
+		t.Fatalf("the project default embedded the query (%q) though the index has its own model", got)
+	}
+}
+
+// Composition: an index without embed_model keeps the project default for the
+// SEARCH query, unchanged from today. The factory resolves to the project
+// default and returns nil, so the store takes the registry's default embedder
+// and VecSearch embeds the query with it.
+func TestSearchKeepsProjectDefaultEmbedModel(t *testing.T) {
+	home := t.TempDir()
+	cfg := Config{
+		EmbedModel: "project-emb",
+		Indexes: map[string]IndexConfig{
+			"plain": {},
+		},
+	}
+	if err := SaveConfig(Home(home), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := OpenRegistry(Home(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+
+	projectRec := &recordingVecClient{}
+	reg.SetEmbedder(NewEmbedder(projectRec, "project-emb"))
+	factory, recs := searchFactory(cfg)
+	reg.SetEmbedderFor(factory)
+
+	st, err := reg.Get("plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emb := st.textEmbedder()
+	if emb == nil || emb.Model != "project-emb" {
+		t.Fatalf("store search embedder = %v, want the project default project-emb", emb)
+	}
+	if _, err := st.VecSearch(context.Background(), "walrus hunt", 5); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectRec.take(); len(got) == 0 {
+		t.Fatal("the project default embedded no query; it should, unchanged from today")
+	}
+	if len(recs) != 0 {
+		t.Fatalf("a per-index model was built for an index that set none: %v", recs)
+	}
+}

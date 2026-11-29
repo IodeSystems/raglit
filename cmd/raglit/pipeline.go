@@ -245,6 +245,30 @@ func (f *llmFlags) embedClientForProbe() *llm.Client {
 	return c
 }
 
+// searchEmbedderFor builds the per-index search-embedder factory the daemon
+// hands the registry (Registry.SetEmbedderFor). It closes over the home's
+// config (to resolve each index's model via EmbedModelFor) and the resolved
+// embed endpoint. For an index that names its own embed_model it builds an
+// embedder for that model, so SEARCH embeds the query with it; for an index
+// that does not it resolves to the project default (the same model the
+// registry's single embedder is built from) and returns nil, so the store
+// falls back to that embedder — unchanged from today. The factory returns nil
+// for an index with no resolvable model.
+func (f *llmFlags) searchEmbedderFor(home raglit.Home) func(indexName string) *raglit.Embedder {
+	cfg, _, _ := raglit.LoadConfig(home)
+	defaultModel := cfg.EmbedModel
+	return func(indexName string) *raglit.Embedder {
+		model := cfg.EmbedModelFor(indexName)
+		if model == "" || model == defaultModel {
+			return nil // registry's project-default embedder covers this
+		}
+		return raglit.Models{
+			Embed:    raglit.ModelRole{BaseURL: f.or(f.embed).url, APIKey: f.or(f.embed).key, Model: model},
+			Channels: f.chans,
+		}.Embedder()
+	}
+}
+
 func (f *llmFlags) embedder() *raglit.Embedder {
 	return f.embedderFor(*f.embedModel)
 }
