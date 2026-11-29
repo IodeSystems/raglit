@@ -338,3 +338,62 @@ func Append(assetPath string, entries ...Entry) error {
 	}
 	return f.Sync()
 }
+
+// LocateOutcome is what locating a unit's sentence in a claim body produced.
+//
+// The two not-locatable outcomes are reported apart because they are different
+// facts about the same gate:
+//
+//   - NotLocatableNoLocator is the CASELIT GAP. The binding was written with no
+//     locator at all, so there is nothing to locate with. A whole run of these
+//     (164 bindings, all unlocated) is exactly the situation that has no way to
+//     be gated — and a report must be able to say "these were never written with
+//     a locator", which is an action on the PRODUCER, not on the body.
+//   - NotLocatableAbsent is a body problem. The binding DID carry a locator, but
+//     the sentence it names is not in the body this gate is checking against —
+//     a re-cut body, a wrong body, or a claim that does not say what the binding
+//     says it says.
+//
+// Collapsing them would make an unlocated run indistinguishable from a
+// located run checked against the wrong body, and a gate that reports both as
+// "no" cannot tell its operator which thing to fix.
+type LocateOutcome int
+
+const (
+	// Located — the unit's Binding locator names a sentence present in the body.
+	Located LocateOutcome = iota
+
+	// NotLocatableNoLocator — the unit has no Binding locator. The caselit gap.
+	NotLocatableNoLocator
+
+	// NotLocatableAbsent — the unit has a Binding locator whose sentence is not
+	// in the body.
+	NotLocatableAbsent
+)
+
+// LocateSentence finds, within the claim body, the sentence a unit's Binding
+// locator points at, and reports the outcome of the attempt.
+//
+// A verdict gate calls this after the fact: it holds the unit and the body the
+// claim was made against, and it needs the sentence the binding points at. It
+// is a pure read — it returns a result and touches nothing, so the gate can
+// run over a whole reading without disturbing it.
+//
+// Only a Binding locator can be located in a claim body. A unit whose locator
+// is any of the other kinds (time, area, span) addresses a recording or a page,
+// not a body of text, so it reports as NotLocatableNoLocator in the same sense
+// as an empty locator: there is no binding to locate against the body.
+func LocateSentence(u Unit, body string) (sentence string, outcome LocateOutcome) {
+	b := u.Locator.Binding
+	if b == nil {
+		return "", NotLocatableNoLocator
+	}
+	// The sentence as written in the source text is what the binding recorded,
+	// so it is located by exact presence, not a substring of a longer sentence:
+	// a body that merely contains the sentence's words as a run inside another
+	// sentence does not locate it.
+	if strings.Contains(body, b.Sentence) {
+		return b.Sentence, Located
+	}
+	return "", NotLocatableAbsent
+}

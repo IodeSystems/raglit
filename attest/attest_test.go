@@ -495,6 +495,62 @@ func TestReadOnlyPermitsOnlyReading(t *testing.T) {
 	}
 }
 
+// TestVerdictGateLocatesSentenceViaBinding is the F48 composition test for the
+// locate helper: the gate holds a unit and the claim body and asks for the
+// sentence the unit's Binding locator points at.
+//
+// Three facts it pins, the third being the one the whole point of the delta
+// rests on:
+//
+//  1. A unit with a Binding{sentence, claim} locator, checked against a body
+//     that contains that sentence, returns the located sentence.
+//  2. A unit with an EMPTY locator — the caselit gap, 164 bindings written
+//     with no locator — is reported as not locatable for WANTING a locator.
+//  3. That outcome is DISTINGUISHABLE from a unit whose Binding locator names a
+//     sentence ABSENT from the body: a locate failure with a locator present is
+//     a body problem, not a producer problem, and the gate must report the two
+//     apart.
+func TestVerdictGateLocatesSentenceViaBinding(t *testing.T) {
+	sentence := "the court found that the defendant acted negligently"
+	claim := "defendant was negligent"
+	body := "The record begins. " + sentence + " The record continues."
+
+	gated := Unit{
+		Locator: Locator{Binding: &Binding{Sentence: sentence, Claim: claim}},
+		Text:    claim,
+	}
+	got, outcome := LocateSentence(gated, body)
+	if outcome != Located {
+		t.Fatalf("located unit: outcome = %v, want Located", outcome)
+	}
+	if got != sentence {
+		t.Fatalf("located sentence = %q, want %q", got, sentence)
+	}
+
+	// The caselit gap: no locator at all.
+	noLocator := Unit{Locator: Locator{}, Text: claim}
+	if _, o := LocateSentence(noLocator, body); o != NotLocatableNoLocator {
+		t.Fatalf("empty-locator unit: outcome = %v, want NotLocatableNoLocator", o)
+	}
+
+	// A locator that names a sentence absent from the body: a different failure.
+	absent := Unit{
+		Locator: Locator{Binding: &Binding{Sentence: "a sentence the body never says", Claim: claim}},
+		Text:    claim,
+	}
+	if got, o := LocateSentence(absent, body); o != NotLocatableAbsent || got != "" {
+		t.Fatalf("absent-sentence unit: outcome = %v (want NotLocatableAbsent), sentence = %q (want empty)", o, got)
+	}
+
+	// The two not-locatable outcomes must be told apart: a missing locator and
+	// an absent sentence are different facts, and the gate reports them apart.
+	_, oNoLocator := LocateSentence(noLocator, body)
+	_, oAbsent := LocateSentence(absent, body)
+	if oNoLocator == oAbsent {
+		t.Fatal("a missing locator and an absent sentence must not read the same")
+	}
+}
+
 // A confirmed party assignment to party P (id P, display name D) must appear
 // on the unit's resolved fields: Party = P and PartyName = D. A unit with no
 // confirmed assignment, and a unit whose party is only proposed by a machine,
