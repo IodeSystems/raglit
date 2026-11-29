@@ -251,8 +251,8 @@ func (f *llmFlags) embedder() *raglit.Embedder {
 
 // embedderFor builds the text embedder for ONE model name, on the embed
 // model's own channel (see embedder). nil when no model is named. The per-index
-// embed model (Config.EmbedModelFor) resolves a name per index and hands it here:
-// the endpoint (URL, key) is the embed role's, only the model changes.
+// embed model (Config.EmbedModelFor) resolves a name per index and hands it
+// here: the endpoint (URL, key) is the embed role's, only the model changes.
 func (f *llmFlags) embedderFor(model string) *raglit.Embedder {
 	if model == "" {
 		return nil
