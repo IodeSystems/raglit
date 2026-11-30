@@ -527,7 +527,7 @@ type problemsOut struct {
 	}
 }
 
-func problemsOp(reg *raglit.Registry) func(context.Context, *problemsIn) (*problemsOut, error) {
+func problemsOp(reg *raglit.Registry, home raglit.Home) func(context.Context, *problemsIn) (*problemsOut, error) {
 	return func(ctx context.Context, in *problemsIn) (*problemsOut, error) {
 		st, err := readIdx(ctx, reg, in.Index)
 		if err != nil {
@@ -537,10 +537,25 @@ func problemsOp(reg *raglit.Registry) func(context.Context, *problemsIn) (*probl
 		if err != nil {
 			return nil, huma.Error500InternalServerError("collect problems", err)
 		}
+		// Probe configured endpoints: a down one replaces the per-document 503
+		// noise that documents calling it would each report separately at embed.
+		cfg, _, _ := raglit.LoadConfig(home)
+		ep := raglit.ProbeEndpoints(ctx, &cfg)
+		suppressEmbed := len(ep) > 0
 		out := &problemsOut{}
 		out.Body.Counts = map[string]int{}
-		out.Body.Problems = make([]raglit.Problem, 0, len(ps))
+		out.Body.Problems = make([]raglit.Problem, 0, len(ps)+len(ep))
 		for _, p := range ps {
+			if suppressEmbed && p.Kind == raglit.ProblemJobFailed && p.Stage == "embed" {
+				continue
+			}
+			out.Body.Counts[string(p.Kind)]++
+			if in.Kind != "" && string(p.Kind) != in.Kind {
+				continue
+			}
+			out.Body.Problems = append(out.Body.Problems, p)
+		}
+		for _, p := range ep {
 			out.Body.Counts[string(p.Kind)]++
 			if in.Kind != "" && string(p.Kind) != in.Kind {
 				continue

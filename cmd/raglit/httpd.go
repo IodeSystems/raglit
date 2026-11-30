@@ -384,7 +384,7 @@ func buildGatHandler(reg *raglit.Registry, lf *llmFlags, home raglit.Home, defLi
 	gat.Register(api, g, op("withdraw", http.MethodPost, "/api/withdraw", "Rule a document out of the corpus, with grounds. Survives re-ingest."), withdrawOp(reg))
 	gat.Register(api, g, op("restore", http.MethodPost, "/api/restore", "Return a withdrawn document to the corpus (does not re-index)."), restoreOp(reg))
 	gat.Register(api, g, op("listWithdrawals", http.MethodGet, "/api/withdrawals", "Documents ruled out of the corpus, and why."), withdrawalsOp(reg))
-	gat.Register(api, g, op("problems", http.MethodGet, "/api/problems", "What is wrong with an index: unsearchable documents, failed jobs, degraded reads."), problemsOp(reg))
+	gat.Register(api, g, op("problems", http.MethodGet, "/api/problems", "What is wrong with an index: unsearchable documents, failed jobs, degraded reads."), problemsOp(reg, home))
 	gat.Register(api, g, op("materializeSlices", http.MethodPost, "/api/slices/materialize", "Build child documents for declared slices."), materializeSlicesOp(reg))
 	gat.Register(api, g, op("registerProject", http.MethodPost, "/api/projects/register", "Register-or-layer: the project's base (created public and empty when absent) and the caller's private layer over it."), registerProjectOp(reg))
 	gat.Register(api, g, op("setVisibility", http.MethodPost, "/api/visibility", "Make an index the caller owns private or public."), setVisibilityOp(reg))

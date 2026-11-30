@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/iodesystems/raglit"
@@ -1044,5 +1046,140 @@ func TestProblemsReportsUnresolvedType(t *testing.T) {
 	}
 	if !strings.Contains(body, `"subject":"work order"`) {
 		t.Errorf("default /api/problems does not name the type:\n%s", clip(body, 400))
+	}
+}
+
+// endpointDownServer stands up the gat daemon over a home whose config.json
+// points at a model endpoint. down=true makes that endpoint return 503.
+func endpointDownServer(t *testing.T, down bool) (*httptest.Server, *raglit.Registry) {
+	t.Helper()
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		} else {
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	t.Cleanup(gw.Close)
+	home := raglit.Home(t.TempDir())
+	must(t, home.Ensure())
+	raw := fmt.Sprintf(`{"base_url":%q,"api_key":"k","vision_model":"v","embed_model":"e"}`, gw.URL+"/v1")
+	must(t, os.WriteFile(home.ConfigPath(), []byte(raw), 0o600))
+	reg, err := raglit.OpenRegistry(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	lf := addLLMFlags(fs)
+	_ = fs.Parse(nil)
+	lf.resolve(home)
+	h, err := buildGatHandler(reg, lf, home, 8, nil, raglit.GCPolicy{}, nil, ingestFragParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(func() { srv.Close(); reg.Close() })
+	return srv, reg
+}
+
+func TestProblemsEndpointDownReplacesPerDoc503(t *testing.T) {
+	srv, reg := endpointDownServer(t, true)
+	st, _ := reg.Get("default")
+	// Seed a failed job at the embed stage — the per-document 503 noise.
+	scan := os.TempDir() + "/endpoint-test.pdf"
+	if err := os.WriteFile(scan, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(scan) })
+	id, err := st.Enqueue("file://"+scan, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sl := st.NewStageLog(id)
+	sl.Done("fetch", "", "1 bytes")
+	sl.Fail("embed", "", errors.New("503 Service Unavailable"))
+	if err := st.FailJob(id, "503 Service Unavailable", raglit.TokenSummary{}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out struct {
+		Problems []struct {
+			Kind  string `json:"kind"`
+			Stage string `json:"stage"`
+		} `json:"problems"`
+	}
+	body := httpGet(t, srv.URL+"/api/problems?index=default")
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatal(err)
+	}
+	var epDown, embedFailed int
+	for _, p := range out.Problems {
+		if p.Kind == "endpoint-down" {
+			epDown++
+		}
+		if p.Kind == "job-failed" && p.Stage == "embed" {
+			embedFailed++
+		}
+	}
+	if epDown != 1 {
+		t.Fatalf("endpoint-down = %d, want 1: %s", epDown, body)
+	}
+	if embedFailed != 0 {
+		t.Fatalf("embed-stage job-failed = %d, want 0 (suppressed): %s", embedFailed, body)
+	}
+}
+
+func TestProblemsNoEndpointDownWhenReachable(t *testing.T) {
+	srv, _ := endpointDownServer(t, false)
+	body := httpGet(t, srv.URL+"/api/problems?index=default")
+	if strings.Contains(body, `"kind":"endpoint-down"`) {
+		t.Errorf("endpoint-down present for a reachable endpoint: %s", clip(body, 300))
+	}
+}
+
+func TestProblemsEndpointDownClearedOnRecovery(t *testing.T) {
+	// Endpoint starts down, then recovers.
+	var down int32 = 1
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.LoadInt32(&down) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		} else {
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	t.Cleanup(gw.Close)
+	home := raglit.Home(t.TempDir())
+	must(t, home.Ensure())
+	raw := fmt.Sprintf(`{"base_url":%q,"api_key":"k","vision_model":"v","embed_model":"e"}`, gw.URL+"/v1")
+	must(t, os.WriteFile(home.ConfigPath(), []byte(raw), 0o600))
+	reg, err := raglit.OpenRegistry(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.Close() })
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	lf := addLLMFlags(fs)
+	_ = fs.Parse(nil)
+	lf.resolve(home)
+	h, err := buildGatHandler(reg, lf, home, 8, nil, raglit.GCPolicy{}, nil, ingestFragParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	// 1. Endpoint is down → problem present.
+	body := httpGet(t, srv.URL+"/api/problems?index=default")
+	if !strings.Contains(body, `"kind":"endpoint-down"`) {
+		t.Fatalf("endpoint-down not present while endpoint is down: %s", clip(body, 300))
+	}
+
+	// 2. Endpoint recovers.
+	atomic.StoreInt32(&down, 0)
+
+	// 3. Problem is cleared.
+	body = httpGet(t, srv.URL+"/api/problems?index=default")
+	if strings.Contains(body, `"kind":"endpoint-down"`) {
+		t.Fatalf("endpoint-down still present after recovery: %s", clip(body, 300))
 	}
 }

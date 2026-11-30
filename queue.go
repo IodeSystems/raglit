@@ -378,10 +378,10 @@ func (s *Store) completeJob(id int64, fragments int, mode string, tokens TokenSu
 	return s.recordJobTokens(id, tokens)
 }
 
-// failJob marks a job errored with a message (truncated), and the run's token
+// FailJob marks a job errored with a message (truncated), and the run's token
 // spend. The spend of a job that died after minutes of backpressure is exactly
 // the one that must survive the failure.
-func (s *Store) failJob(id int64, msg string, tokens TokenSummary) error {
+func (s *Store) FailJob(id int64, msg string, tokens TokenSummary) error {
 	if len(msg) > 500 {
 		msg = msg[:500]
 	}
@@ -389,6 +389,11 @@ func (s *Store) failJob(id int64, msg string, tokens TokenSummary) error {
 		return err
 	}
 	return s.recordJobTokens(id, tokens)
+}
+
+// failJob is the unexported alias kept for in-package callers.
+func (s *Store) failJob(id int64, msg string, tokens TokenSummary) error {
+	return s.FailJob(id, msg, tokens)
 }
 
 // recordJobTokens writes a run's token spend onto its ingest_jobs row. 0/0 with

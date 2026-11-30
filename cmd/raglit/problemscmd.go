@@ -135,6 +135,8 @@ var healthOrder = []struct {
 	kind       raglit.ProblemKind
 	title, why string
 }{
+	{raglit.ProblemEndpointDown, "Model endpoint down",
+		"a configured endpoint answered 5xx, 401 or 403 — embed calls fail until it recovers"},
 	{raglit.ProblemNoFragments, "Indexed but unsearchable",
 		"a document row exists and the count includes it, but no search can return it"},
 	{raglit.ProblemNoPages, "Paged document with no pages",
