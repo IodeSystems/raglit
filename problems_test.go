@@ -78,7 +78,7 @@ func TestProblemsNamesTheFailingStage(t *testing.T) {
 	sl := s.NewStageLog(id)
 	sl.Done("fetch", "", "1 bytes")
 	sl.Fail("embed", "", errString("input (10240 tokens) is too large to process"))
-	if err := s.failJob(id, "input (10240 tokens) is too large to process"); err != nil {
+	if err := s.failJob(id, "input (10240 tokens) is too large to process", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
 	var found *Problem
@@ -174,7 +174,7 @@ func TestProblemsDropsFailuresThatWereLaterFixed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.failJob(id, "input too large"); err != nil {
+	if err := s.failJob(id, "input too large", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
 	if n := kinds(mustProblems(t, s))[ProblemJobFailed]; n != 1 {
@@ -197,7 +197,7 @@ func TestProblemsDropsFailuresForWithdrawnDocuments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.failJob(id, "boom"); err != nil {
+	if err := s.failJob(id, "boom", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Withdraw(Withdrawal{Path: "/drafts/x.md", Reason: "own advocacy, not evidence"}); err != nil {
@@ -229,7 +229,7 @@ func TestProblemsDropsFailuresWhoseFileIsGone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.failJob(id, "boom"); err != nil {
+		if err := s.failJob(id, "boom", TokenSummary{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -253,7 +253,7 @@ func TestProblemsDropsFailuresOnRelativePaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.failJob(id, "no such file or directory"); err != nil {
+	if err := s.failJob(id, "no such file or directory", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
 	if n := kinds(mustProblems(t, s))[ProblemJobFailed]; n != 0 {
@@ -270,7 +270,7 @@ func TestProblemsKeepsRemoteFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.failJob(id, "dial tcp: no such host"); err != nil {
+	if err := s.failJob(id, "dial tcp: no such host", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
 	if n := kinds(mustProblems(t, s))[ProblemJobFailed]; n != 1 {
@@ -588,7 +588,7 @@ func TestProblemsDropsEmptySourceForWithdrawnDocuments(t *testing.T) {
 	// What the worker records for a file that is there and is zero bytes: the
 	// job COMPLETES, carrying mode `empty`. Having no content is a fact about
 	// the document, not a failure of the importer.
-	if err := s.completeJob(id, 0, "empty"); err != nil {
+	if err := s.completeJob(id, 0, "empty", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
 	if k := kinds(mustProblems(t, s)); k[ProblemEmptySource] != 1 {

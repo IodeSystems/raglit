@@ -148,7 +148,7 @@ func TestRequeueJob_OnlyRewindsAJobThatNeverStarted(t *testing.T) {
 	}
 
 	// A finished job is not rewound by it.
-	if err := s.completeJob(id, 3, "text-overlap"); err != nil {
+	if err := s.completeJob(id, 3, "text-overlap", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RequeueJob(id); err != nil {

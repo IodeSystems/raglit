@@ -121,7 +121,7 @@ func TestEnqueueManyConcurrentWithWorkers(t *testing.T) {
 				time.Sleep(time.Millisecond)
 				continue
 			}
-			if err := s.completeJob(j.ID, 1, "text-overlap"); err != nil {
+			if err := s.completeJob(j.ID, 1, "text-overlap", TokenSummary{}); err != nil {
 				errc <- fmt.Errorf("complete: %w", err)
 				return
 			}

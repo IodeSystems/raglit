@@ -170,7 +170,14 @@ CREATE TABLE IF NOT EXISTS ingest_jobs (
   -- Stored rather than recomputed so the claim is one indexed query per lane,
   -- and so the correction survives: a file that turned out to be a scan is
   -- claimed by the right lane on a retry.
-  lane        TEXT NOT NULL DEFAULT ''
+  lane        TEXT NOT NULL DEFAULT '',
+  -- LLM token spend of the run that finished this row (tokentally.go). 0/0 is
+  -- "no usage reported", which the savings report keeps as a proxy estimate;
+  -- token_estimated says whether any of the count was one (the "embed" role
+  -- reports ceil(bytes/4), since agentkit discards the embed response's usage).
+  token_input   INTEGER NOT NULL DEFAULT 0,
+  token_output  INTEGER NOT NULL DEFAULT 0,
+  token_estimated INTEGER NOT NULL DEFAULT 0
 );
 -- NOTE: the index on (state, lane, id) is created in migrate(), NOT here.
 -- This file runs BEFORE migrate on every open, and on an existing database

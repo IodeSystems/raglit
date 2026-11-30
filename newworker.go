@@ -346,6 +346,21 @@ func setEmbedderFromModels(store *Store, m Models) {
 func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 	m.Channels = m.channels()
 	w := &Worker{Store: store, Code: m.Code}
+	// This worker's per-job token tally (tokentally.go). Set BEFORE the embed
+	// probe and every usageHook/UsageVector below, because those wrap clients
+	// that capture m.OnUsage into a closure at build time: a listener installed
+	// later would be invisible to a client already wrapped. Chaining, not
+	// replacing, keeps whatever a host put on OnUsage (a budget, a log) working.
+	// Safe to close over: like w.Retries it is emptied and taken at the job
+	// boundary, and the worker drains one job at a time.
+	w.Tokens = &TokenTally{}
+	prevUsage := m.OnUsage
+	m.OnUsage = func(role, model string, u llm.Usage, estimated bool) {
+		w.Tokens.Observe(role, model, u, estimated)
+		if prevUsage != nil {
+			prevUsage(role, model, u, estimated)
+		}
+	}
 	// Audio ingest turns on with the MODEL alone.
 	if m.Audio.Model != "" {
 		// Gated on the same channels as every other model. The daemon starts one

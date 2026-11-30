@@ -66,6 +66,12 @@ type Worker struct {
 	// recorded as a stage row when it is not empty. nil → retries stay invisible,
 	// which is what they were.
 	Retries *RetryTally
+	// Tokens collects the job's LLM token spend (tokentally.go), persisted on
+	// the ingest_jobs row when the job finishes — done, error, or requeued: a
+	// job that died after forty minutes of backpressure is exactly the one
+	// whose spend has to survive it. nil → the spend stays unrecorded (0/0),
+	// which is "no usage reported".
+	Tokens *TokenTally
 }
 
 func (w *Worker) fetch(ctx context.Context, url string) (Fetched, error) {
@@ -120,6 +126,13 @@ func (w *Worker) ProcessJob(ctx context.Context, job *Job) error {
 		}
 		sl.Record("llm-retries", "", state, s.Detail())
 	}
+	// The job's token spend, taken at the same boundary as its retry history so
+	// the two attributes of one run land together. Written on complete AND fail:
+	// a job that died after forty minutes of backpressure is exactly the one
+	// whose spend must survive it. A requeue (stop, or an embed-limit relearn)
+	// leaves the row for the NEXT run to overwrite when it ends; the spend of a
+	// run that never finished is not the document's final cost.
+	tokens := w.Tokens.Take()
 	if ierr != nil && ctx.Err() != nil {
 		// Cut off by a stop, not failed by the document: the daemon cancelled
 		// the work to restart or exit (Runner.Drain). Back to pending, so the next
@@ -152,7 +165,7 @@ func (w *Worker) ProcessJob(ctx context.Context, job *Job) error {
 		if post, _ := fileStamp(job.URL); job.URL != statURL || post == preStamp {
 			w.Store.recordFailedSource(job.URL, sourceHash(job.URL), ierr.Error(), failKind(ierr))
 		}
-		return w.Store.failJob(job.ID, ierr.Error())
+		return w.Store.failJob(job.ID, ierr.Error(), tokens)
 	}
 	w.Store.clearFailedSource(job.URL)
 	// The Documents tree's size and date, and IndexTree's stat skip
@@ -164,7 +177,7 @@ func (w *Worker) ProcessJob(ctx context.Context, job *Job) error {
 	} else {
 		_ = w.Store.RecordSourceStat(job.URL)
 	}
-	return w.Store.completeJob(job.ID, n, mode)
+	return w.Store.completeJob(job.ID, n, mode, tokens)
 }
 
 // Drain processes jobs until the queue is empty, returning how many it handled.

@@ -16,10 +16,10 @@ func TestJobControl_RetryCancelList(t *testing.T) {
 	good, _ := s.Enqueue("file:///good.txt", "")
 	pend, _ := s.Enqueue("file:///later.txt", "")
 
-	if err := s.failJob(bad, "boom"); err != nil {
+	if err := s.failJob(bad, "boom", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.completeJob(good, 3, "offline"); err != nil {
+	if err := s.completeJob(good, 3, "offline", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
 

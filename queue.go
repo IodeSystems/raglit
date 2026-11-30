@@ -367,19 +367,39 @@ func (s *Store) claim(lane Lane) (*Job, error) {
 }
 
 // completeJob marks a job done with the fragment count it produced and the
-// fragmenter/outcome mode ("text-overlap" | "llm-seg" | "pooled" | "unchanged").
-func (s *Store) completeJob(id int64, fragments int, mode string) error {
-	return s.q.CompleteJob(context.Background(), gen.CompleteJobParams{
+// fragmenter/outcome mode ("text-overlap" | "llm-seg" | "pooled" | "unchanged"),
+// and the run's token spend (0/0 = "no usage reported").
+func (s *Store) completeJob(id int64, fragments int, mode string, tokens TokenSummary) error {
+	if err := s.q.CompleteJob(context.Background(), gen.CompleteJobParams{
 		Fragments: int64(fragments), Mode: mode, FinishedAt: time.Now().UnixNano(), ID: id,
-	})
+	}); err != nil {
+		return err
+	}
+	return s.recordJobTokens(id, tokens)
 }
 
-// failJob marks a job errored with a message (truncated).
-func (s *Store) failJob(id int64, msg string) error {
+// failJob marks a job errored with a message (truncated), and the run's token
+// spend. The spend of a job that died after minutes of backpressure is exactly
+// the one that must survive the failure.
+func (s *Store) failJob(id int64, msg string, tokens TokenSummary) error {
 	if len(msg) > 500 {
 		msg = msg[:500]
 	}
-	return s.q.FailJob(context.Background(), gen.FailJobParams{Error: msg, FinishedAt: time.Now().UnixNano(), ID: id})
+	if err := s.q.FailJob(context.Background(), gen.FailJobParams{Error: msg, FinishedAt: time.Now().UnixNano(), ID: id}); err != nil {
+		return err
+	}
+	return s.recordJobTokens(id, tokens)
+}
+
+// recordJobTokens writes a run's token spend onto its ingest_jobs row. 0/0 with
+// estimated clear is the "no usage reported" state the savings report reads as
+// "use a proxy". Raw, like requeueFresh, because the token columns predate
+// sqlc generate.
+func (s *Store) recordJobTokens(id int64, tokens TokenSummary) error {
+	_, err := s.db.Exec(
+		`UPDATE ingest_jobs SET token_input=?, token_output=?, token_estimated=? WHERE id=?`,
+		tokens.Input, tokens.Output, boolInt(tokens.Estimated), id)
+	return err
 }
 
 // JobInfo is a full ingest-job row for the review UI's job table (all states).

@@ -164,7 +164,7 @@ func TestLiveStatus_LastError(t *testing.T) {
 	if _, err := s.ClaimNext(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.failJob(id, "extract: unreadable"); err != nil {
+	if err := s.failJob(id, "extract: unreadable", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
 	l, err := s.LiveStatus(context.Background(), false)

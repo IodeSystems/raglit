@@ -144,7 +144,7 @@ func TestActivity_StateFilterComposesWithKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Mark job 1 as done.
-	if err := s.completeJob(j1, 1, ""); err != nil {
+	if err := s.completeJob(j1, 1, "", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
 

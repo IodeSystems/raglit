@@ -150,7 +150,7 @@ func TestForgetJobRefusesLiveWork(t *testing.T) {
 	if err := s.ForgetJob(id); err == nil {
 		t.Fatal("a pending job was deleted — cancel is the operation for that")
 	}
-	if err := s.failJob(id, "boom"); err != nil {
+	if err := s.failJob(id, "boom", TokenSummary{}); err != nil {
 		t.Fatal(err)
 	}
 	sl := s.NewStageLog(id)

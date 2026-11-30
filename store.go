@@ -572,6 +572,12 @@ func migrate(db *sql.DB) error {
 		// The key vector reuse looks up (R12a, reuse.go). Backfilled below with
 		// the content ids.
 		{"fragments", "text_key", "TEXT NOT NULL DEFAULT ''"},
+		// LLM token spend of the finished run (tokentally.go). 0/0 means "no
+		// usage reported", which the savings report reports as a proxy estimate;
+		// token_estimated=1 marks a count that was partly estimated.
+		{"ingest_jobs", "token_input", "INTEGER NOT NULL DEFAULT 0"},
+		{"ingest_jobs", "token_output", "INTEGER NOT NULL DEFAULT 0"},
+		{"ingest_jobs", "token_estimated", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, c := range cols {
 		has, err := hasColumn(db, c.table, c.col)
