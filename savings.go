@@ -15,11 +15,13 @@ import (
 // embeddings, its own page reads, and every search reads every layer. This
 // counts what those copies cost, from what raglit records.
 //
-// Measured, not estimated — and so tokens are NOT here: raglit records no token
-// counts. What it does record stands in for them: page reads (each one a vision
-// call unless it was reused), embeddings (one call per passage), and the model
-// time an import job took. A job served from the shared pool ("pooled") or
-// skipped as unchanged cost no model time, so those are left out of the time.
+// Measured, not estimated. Where an import job's LLM calls reported token
+// usage, the recorded counts stand in for the proxies; where they did not, the
+// proxies stay and the row is marked estimated (token_estimated). Page reads
+// (each one a vision call unless it was reused), embeddings (one call per
+// passage), and the model time an import job took are what it records; a job
+// served from the shared pool ("pooled") or skipped as unchanged cost no model
+// time, so those are left out of the time.
 
 // DocCost is what one document of one layer cost to hold.
 type DocCost struct {
@@ -30,6 +32,14 @@ type DocCost struct {
 	PageReads    int
 	Bytes        int64   // passage text + embeddings + saved original and page images
 	ModelSeconds float64 // import jobs that did model work (not pooled, not unchanged)
+	// LLM token spend the import jobs that did model work reported, summed.
+	// 0/0 is "no usage reported": the proxies stand in, and Estimated is set.
+	// Estimated is also set by a recorded count any part of which was estimated
+	// (the embed role reports ceil(bytes/4), since agentkit discards the embed
+	// response's usage).
+	TokenInput   int
+	TokenOutput  int
+	TokenEstimated bool
 }
 
 // DocCosts lists this store's OWN documents (not a parent's) with their cost.
@@ -67,10 +77,49 @@ func (s *Store) DocCosts() ([]DocCost, error) {
 	if err != nil {
 		return nil, err
 	}
+	tok, err := s.tokenSpendByURL()
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
-		out[i].ModelSeconds = secs[strings.TrimPrefix(out[i].Path, "file://")]
+		p := strings.TrimPrefix(out[i].Path, "file://")
+		out[i].ModelSeconds = secs[p]
+		out[i].TokenInput = tok[p].Input
+		out[i].TokenOutput = tok[p].Output
+		out[i].TokenEstimated = tok[p].Estimated
 	}
 	return out, nil
+}
+
+// tokenSpendByURL sums the token spend of finished import jobs that did model
+// work, per document path — the same job set modelSecondsByURL uses, so the
+// two accounts never describe different jobs.
+func (s *Store) tokenSpendByURL() (map[string]TokenSummary, error) {
+	rows, err := s.db.Query(`
+		SELECT url,
+		  COALESCE(SUM(token_input), 0),
+		  COALESCE(SUM(token_output), 0),
+		  COALESCE(MAX(token_estimated), 0)
+		FROM ingest_jobs
+		WHERE state = 'done'
+		  AND mode NOT IN ('pooled', 'unchanged')
+		GROUP BY url`)
+	if err != nil {
+		return nil, fmt.Errorf("raglit: job tokens: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]TokenSummary{}
+	for rows.Next() {
+		var url string
+		var sum TokenSummary
+		var est int
+		if err := rows.Scan(&url, &sum.Input, &sum.Output, &est); err != nil {
+			return nil, err
+		}
+		sum.Estimated = est != 0
+		out[strings.TrimPrefix(url, "file://")] = sum
+	}
+	return out, rows.Err()
 }
 
 // modelSecondsByURL sums the run time of finished import jobs that did model
@@ -124,6 +173,13 @@ type ProjectSavings struct {
 	DuplicatePageReads  int     `json:"duplicate_page_reads"`
 	DuplicateBytes      int64   `json:"duplicate_bytes"`
 	ModelSeconds        float64 `json:"model_seconds"` // model time spent importing the copies
+	// LLM tokens the copies' import jobs spent, where the jobs reported them.
+	// Each copy contributes its recorded counts where present; where absent the
+	// proxies stand in and the copy contributes nothing here — so no copy is
+	// counted twice, in tokens or proxies.
+	DuplicateTokenInput   int  `json:"duplicate_token_input"`
+	DuplicateTokenOutput  int  `json:"duplicate_token_output"`
+	TokensEstimated       bool `json:"tokens_estimated"` // at least one counted copy's tokens are an estimate
 	// Indexes one layer search reads now (itself, the base, its readable
 	// siblings) and with a maintained base (itself and the base).
 	FanoutNow      int `json:"fanout_now"`
@@ -137,8 +193,7 @@ type ProjectSavings struct {
 
 // ProjectSavings reports, for a project id, what a maintained base would save.
 func (r *Registry) ProjectSavings(ctx context.Context, id string) (ProjectSavings, error) {
-	rep := ProjectSavings{ProjectID: id, Base: r.ProjectBase(id),
-		Note: "Tokens are not recorded; page reads, embeddings and model time stand in for them. Pooled and unchanged imports cost no model time and are not counted in it."}
+	rep := ProjectSavings{ProjectID: id, Base: r.ProjectBase(id)}
 	if rep.Base == "" || !r.CanRead(ctx, rep.Base) {
 		return rep, ErrNoIndex
 	}
@@ -166,6 +221,10 @@ func (r *Registry) ProjectSavings(ctx context.Context, id string) (ProjectSaving
 		}
 	}
 	dups := map[string]int{}
+	// Copies whose tokens the report cannot record: 0/0 (no usage reported —
+	// the proxies stand in) or a recorded count any part of which was estimated.
+	// They are the "marked estimated" rows.
+	proxied, recorded := 0, 0
 	for _, hs := range byHash {
 		if len(hs) < 2 {
 			continue
@@ -183,7 +242,32 @@ func (r *Registry) ProjectSavings(ctx context.Context, id string) (ProjectSaving
 			rep.DuplicatePageReads += h.cost.PageReads
 			rep.DuplicateBytes += h.cost.Bytes
 			rep.ModelSeconds += h.cost.ModelSeconds
+			// Recorded counts replace the proxies for THIS copy: a copy with
+			// recorded tokens contributes them and nothing else, a copy without
+			// them keeps its proxies and contributes no tokens — so no copy is
+			// counted twice.
+			if h.cost.TokenInput > 0 || h.cost.TokenOutput > 0 {
+				recorded++
+				rep.DuplicateTokenInput += h.cost.TokenInput
+				rep.DuplicateTokenOutput += h.cost.TokenOutput
+				rep.TokensEstimated = rep.TokensEstimated || h.cost.TokenEstimated
+			} else {
+				proxied++
+				rep.TokensEstimated = true
+			}
 		}
+	}
+	switch {
+	case recorded == 0 && proxied > 0:
+		rep.Note = "Token counts are not recorded for these imports: the figures are an estimated figure from page reads, embeddings and model time, and are marked estimated."
+	case recorded > 0 && proxied > 0:
+		rep.Note = fmt.Sprintf("Token counts are recorded for %d of the %d copies; the other %d have no usage reported and are estimated from page reads, embeddings and model time.", recorded, recorded+proxied, proxied)
+	case recorded > 0:
+		note := "Token counts are recorded from the import jobs' LLM calls."
+		if rep.TokensEstimated {
+			note += " Some of the count is estimated: the embed role reports ceil(bytes/4), since agentkit discards the embed response's usage."
+		}
+		rep.Note = note
 	}
 	for _, name := range layers {
 		rep.Layers = append(rep.Layers, LayerSavings{Name: name, Documents: counts[name], Duplicates: dups[name]})

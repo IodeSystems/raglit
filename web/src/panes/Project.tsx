@@ -106,7 +106,11 @@ function SavingsBanner({ ns }: { ns: string }) {
         {s.fanout_now} indexes; with a maintained base it would read {s.fanout_with_base}.
       </div>
       <div className="muted" title={s.note}>
-        A maintainer service owns the base and folds the public layers into it. Token counts are not recorded.
+        A maintainer service owns the base and folds the public layers into it.
+        {s.duplicate_token_input > 0 || s.duplicate_token_output > 0
+          ? ` Token usage for the duplicate copies: ${s.duplicate_token_input.toLocaleString()} in, ${s.duplicate_token_output.toLocaleString()} out${s.tokens_estimated ? " (partly estimated)" : ""}.`
+          : ""}
+        {s.note}
       </div>
     </div>
   );

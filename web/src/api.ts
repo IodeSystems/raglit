@@ -341,6 +341,9 @@ export type ProjectSavings = {
   duplicate_embeddings: number;
   duplicate_page_reads: number;
   duplicate_bytes: number;
+  duplicate_token_input: number;
+  duplicate_token_output: number;
+  tokens_estimated: boolean;
   model_seconds: number;
   fanout_now: number;
   fanout_with_base: number;
