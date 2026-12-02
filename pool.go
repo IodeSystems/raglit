@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -118,7 +119,24 @@ func OpenPool(root string) (*Pool, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", filepath.Join(root, "pool.sqlite"))
+	// The concurrency settings ride the DSN, not a db.Exec after opening, for
+	// the per-connection reason the store's own comment gives: a PRAGMA is
+	// per-CONNECTION and database/sql keeps a POOL, so the pool opens new
+	// connections under concurrency (several index workers writing the same
+	// ingest path) and a one-time Exec does not reach them. busy_timeout makes
+	// a writer that arrives while another holds the lock WAIT under it and
+	// retry, instead of failing with SQLITE_BUSY immediately; _txlock=immediate
+	// takes the write lock at BEGIN so a deferred transaction cannot read first
+	// and then fail at its first write. Parity with the store DSN
+	// (store.go), scoped to what this database needs: no foreign_keys (the pool
+	// schema has none) and no synchronous(1) (not asked for).
+	dsn := filepath.Join(root, "pool.sqlite")
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	dsn += sep + "_pragma=busy_timeout(30000)&_txlock=immediate"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
