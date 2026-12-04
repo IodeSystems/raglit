@@ -15,7 +15,10 @@ const releaseBuild = true
 const releaseManifestURL = "https://github.com/IodeSystems/raglit/releases/latest/download/raglit-manifest.json"
 
 // releaseKey is the minisign public key the manifest must be signed with:
-// dun's release key, so one owner key signs both (Carl 2026-11-04).
+// dun's release key, so one owner key signs both (Carl 2026-11-04). Since
+// v0.11.1 it is the new key, 0B8E69E68561D609; v0.11.1's manifest, signed
+// with the old one (2CC27A171DE03D42), carries it as key_next, so daemons
+// built before take it up too (internal/update, State.Keys).
 //
 //go:embed minisign.pub
 var releaseKey string

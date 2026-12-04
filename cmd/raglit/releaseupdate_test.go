@@ -51,7 +51,7 @@ func releaseServer(t *testing.T, code string) (*httptest.Server, update.PublicKe
 			update.Platform(runtime.GOOS, runtime.GOARCH): {URL: srv.URL + "/raglit.tar.gz", SHA256: hex.EncodeToString(sum[:]), Size: int64(tb.Len())},
 		}}}}
 	body, _ := json.Marshal(m)
-	sig := update.Sign(priv, id, body, "timestamp:1\tfile:raglit-manifest.json\thashed")
+	sig := update.Sign(priv, id, body, update.TrustedComment("raglit", "v0.9.0"))
 	mux.HandleFunc("/raglit-manifest.json", func(w http.ResponseWriter, _ *http.Request) { w.Write(body) })
 	mux.HandleFunc("/raglit-manifest.json.minisig", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(sig)) })
 	mux.HandleFunc("/raglit.tar.gz", func(w http.ResponseWriter, _ *http.Request) { w.Write(tb.Bytes()) })

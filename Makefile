@@ -18,7 +18,7 @@ ifeq ($(GOBIN),)
 GOBIN   := $(shell go env GOPATH)/bin
 endif
 
-.PHONY: build install stamped release release-manifest test lint clean web web-dev generate notices
+.PHONY: build install stamped release release-manifest release-manifest-unsigned test lint clean web web-dev generate notices
 
 # Codegen runs OUR sqlc, never the one on PATH.
 #
@@ -116,19 +116,23 @@ release: web ## install WITHOUT the source stamp — never self-updates (builds 
 # The signed manifest release builds update from (cmd/raglit/releaseupdate.go).
 # Run by the owner AFTER the release workflow has published VERSION: it
 # downloads that release's archives, checks them against its SHA256SUMS, writes
-# raglit-manifest.json, signs it with the release key (dun's, the same one
-# cmd/raglit/minisign.pub holds) and uploads both files to the release. A
-# release without them is never offered to a running daemon.
+# raglit-manifest.json, and signs it through websign (Carl's browser; the key,
+# dun's 0B8E69E68561D609 shared with para and corrallm, is in his 1Password).
+# .env.local holds the websign token (websign enroll -product raglit). The
+# trusted comment "raglit vX.Y.Z manifest" is what the updater checks: the key
+# is shared. A release without the two files is never offered to a daemon.
 RELEASE_DIR := dist/$(VERSION)
-release-manifest: ## sign and upload raglit-manifest.json for a published release (VERSION=vX.Y.Z MINISIGN_KEY=<secret key file>)
+release-manifest-unsigned: ## write dist/<version>/raglit-manifest.json for a published release (VERSION=vX.Y.Z)
 	@test -n "$(VERSION)" || { echo "make release-manifest: VERSION=vX.Y.Z"; exit 1; }
-	@test -n "$(MINISIGN_KEY)" || { echo "make release-manifest: MINISIGN_KEY names the release key's secret file"; exit 1; }
-	rm -rf $(RELEASE_DIR) && mkdir -p $(RELEASE_DIR)
+	rm -rf $(RELEASE_DIR)
+	mkdir -p $(RELEASE_DIR)
 	gh release download $(VERSION) --repo IodeSystems/raglit --pattern 'raglit_*.tar.gz' --pattern SHA256SUMS --dir $(RELEASE_DIR)
 	cd $(RELEASE_DIR) && sha256sum -c SHA256SUMS
 	go run ./tools/mkmanifest -version $(VERSION) -dist $(RELEASE_DIR) -url https://github.com/IodeSystems/raglit/releases/download/$(VERSION) -o $(RELEASE_DIR)/raglit-manifest.json
-	minisign -S -s $(MINISIGN_KEY) -m $(RELEASE_DIR)/raglit-manifest.json
-	minisign -V -p cmd/raglit/minisign.pub -m $(RELEASE_DIR)/raglit-manifest.json
+
+release-manifest: release-manifest-unsigned ## sign (websign) and upload raglit-manifest.json for a published release (VERSION=vX.Y.Z)
+	websign sign -env .env.local -comment "raglit $(VERSION) manifest" -o $(RELEASE_DIR)/raglit-manifest.json.minisig $(RELEASE_DIR)/raglit-manifest.json
+	minisign -V -p cmd/raglit/minisign.pub -m $(RELEASE_DIR)/raglit-manifest.json | grep -qx 'Trusted comment: raglit $(VERSION) manifest'
 	gh release upload $(VERSION) --repo IodeSystems/raglit --clobber $(RELEASE_DIR)/raglit-manifest.json $(RELEASE_DIR)/raglit-manifest.json.minisig
 
 test:
