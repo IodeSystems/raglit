@@ -121,10 +121,18 @@ func (m *Manifest) File(name, plat string) (Artifact, File, bool) {
 	return a, f, ok
 }
 
-// VerifyManifest checks body's signature with one of keys, then parses it.
-// It returns the manifest, and the next key when key_next is present and
-// endorsed by the key that signed the manifest.
-func VerifyManifest(body []byte, sig string, keys []PublicKey) (*Manifest, *PublicKey, error) {
+// TrustedComment is what a product's manifest is signed with: the key is
+// shared (dun, para, corrallm sign with it too), and the signed trusted
+// comment is what makes a signature this product's release and no other's.
+func TrustedComment(product, version string) string {
+	return product + " " + version + " manifest"
+}
+
+// VerifyManifest checks body's signature with one of keys, and that its
+// trusted comment is TrustedComment(product, the manifest's version), then
+// parses it. It returns the manifest, and the next key when key_next is
+// present and endorsed by the key that signed the manifest.
+func VerifyManifest(body []byte, sig string, keys []PublicKey, product string) (*Manifest, *PublicKey, error) {
 	if len(keys) == 0 {
 		return nil, nil, ErrNoKey
 	}
@@ -141,6 +149,14 @@ func VerifyManifest(body []byte, sig string, keys []PublicKey) (*Manifest, *Publ
 	}
 	if m.PublishedAt().IsZero() {
 		return nil, nil, &VerifyError{"manifest: no publication time"}
+	}
+	// VerifyAny parsed sig, so this cannot fail; the comment is signed.
+	if s, _ := ParseSignature(sig); s == nil || s.Trusted != TrustedComment(product, m.Version) {
+		got := ""
+		if s != nil {
+			got = s.Trusted
+		}
+		return nil, nil, &VerifyError{fmt.Sprintf("the manifest's signature is for %q, not %q", got, TrustedComment(product, m.Version))}
 	}
 	if m.KeyNext == nil {
 		return m, nil, nil

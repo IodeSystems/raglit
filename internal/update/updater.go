@@ -129,7 +129,7 @@ func (u *Updater) Run(ctx context.Context) (res Result, err error) {
 			keys = append(keys, k)
 		}
 	}
-	m, next, err := VerifyManifest(body, string(sig), keys)
+	m, next, err := VerifyManifest(body, string(sig), keys, u.Name)
 	if err != nil {
 		return res, err
 	}
@@ -178,7 +178,7 @@ func (u *Updater) Run(ctx context.Context) (res Result, err error) {
 // Latest fetches and verifies the newest release's manifest at url, with the
 // keys this build trusts and any next key endorsed before (in StateFile), and
 // installs nothing and records nothing: what a version check shows as "latest".
-func Latest(ctx context.Context, f *Fetcher, url string, keys []PublicKey, home string) (*Manifest, error) {
+func Latest(ctx context.Context, f *Fetcher, url string, keys []PublicKey, home, product string) (*Manifest, error) {
 	body, err := f.Small(ctx, url, MaxManifest)
 	if err != nil {
 		return nil, err
@@ -193,6 +193,6 @@ func Latest(ctx context.Context, f *Fetcher, url string, keys []PublicKey, home 
 			keys = append(keys, k)
 		}
 	}
-	m, _, err := VerifyManifest(body, string(sig), keys)
+	m, _, err := VerifyManifest(body, string(sig), keys, product)
 	return m, err
 }

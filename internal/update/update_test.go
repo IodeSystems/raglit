@@ -241,6 +241,7 @@ type release struct {
 	version string
 	body    string // the raglit binary's content
 	mut     func(*Manifest)
+	comment string // the signature's trusted comment, when not raglit's own
 }
 
 func (r release) publish(t *testing.T) []byte {
@@ -254,7 +255,11 @@ func (r release) publish(t *testing.T) []byte {
 	}
 	b, _ := json.Marshal(m)
 	r.srv.put("/latest/raglit-manifest.json", b)
-	r.srv.put("/latest/raglit-manifest.json.minisig", []byte(r.key.sign(b)))
+	comment := TrustedComment("raglit", m.Version)
+	if r.comment != "" {
+		comment = r.comment
+	}
+	r.srv.put("/latest/raglit-manifest.json.minisig", []byte(Sign(r.key.priv, r.key.pub.ID, b, comment)))
 	return b
 }
 
@@ -305,6 +310,11 @@ func TestUpdater_Refuses(t *testing.T) {
 		want    string
 	}{
 		{name: "bad signature", version: "v0.4.0", current: "v0.3.0", sign: func(r *release, other testKey) { r.key = other }, want: "does not trust"},
+		// The key is shared: another product's signature, or minisign's
+		// default comment, is not a raglit release.
+		{name: "another product's comment", version: "v0.4.0", current: "v0.3.0", sign: func(r *release, _ testKey) { r.comment = "dun v0.4.0 manifest" }, want: `not "raglit v0.4.0 manifest"`},
+		{name: "another version's comment", version: "v0.4.0", current: "v0.3.0", sign: func(r *release, _ testKey) { r.comment = "raglit v0.3.9 manifest" }, want: `not "raglit v0.4.0 manifest"`},
+		{name: "minisign's default comment", version: "v0.4.0", current: "v0.3.0", sign: func(r *release, _ testKey) { r.comment = "timestamp:1\tfile:raglit-manifest.json\thashed" }, want: "not \"raglit"},
 		{name: "downgrade", version: "v0.2.0", current: "v0.3.0", want: "older than this build"},
 		{name: "replay of an older manifest", version: "v0.4.0", current: "v0.3.0", seen: State{Version: "v0.5.0"}, want: "older than v0.5.0 seen before"},
 		{name: "replay by date", version: "v0.4.0", current: "v0.3.0", seen: State{Published: "2026-12-01T00:00:00Z"}, want: "before one seen"},

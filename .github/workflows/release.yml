@@ -8,7 +8,7 @@ name: release
 # Asset names carry no version, so
 #   https://github.com/IodeSystems/raglit/releases/latest/download/<asset>
 # is stable. Signing is not done here: after this publishes, the owner runs
-# `make release-manifest VERSION=<tag> MINISIGN_KEY=…`, which uploads the
+# `make release-manifest VERSION=<tag>` (websign), which uploads the
 # signed raglit-manifest.json that release-build daemons update from
 # (cmd/raglit/releaseupdate.go). The `release` build tag is the one
 # marker (cmd/raglit/release_on.go): `doctor --json` then checks GitHub for
