@@ -48,6 +48,10 @@ jobs:
       - name: Vet and test
         env:
           CGO_ENABLED: "0"
+          # Test the released dependency set, not a local go.work: the
+          # build job compiles with GOWORK=off, so the suite must run
+          # against the same go.mod/go.sum versions the release ships.
+          GOWORK: "off"
         run: |
           go vet ./...
           go test -count=1 -timeout 900s ./...
