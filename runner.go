@@ -48,6 +48,12 @@ type Runner struct {
 	// IdentitySlots is each index's caption pipeline width (IdentityWorker.Slots).
 	// 0 → DefaultIdentitySlots.
 	IdentitySlots int
+	// IdlePoll is how long the claim loop waits after an idle pass before it
+	// polls the queues again. <= 0 → DefaultIdlePoll (500ms), the interval the
+	// loop always used. An embedder whose own tests wait on Runner jobs can
+	// shorten it so a job enqueued to an idle queue is claimed promptly instead
+	// of after up to half a second of poll tax.
+	IdlePoll time.Duration
 	// Logf receives the per-job and per-index log lines. nil → log.Printf.
 	Logf func(format string, args ...any)
 	// Notef receives the drain's notices (a cut-off, a job that did not stop).
@@ -60,6 +66,20 @@ type Runner struct {
 	// drainIdentity drains one index's caption queue. nil → IdentityWorker.Drain.
 	// A seam for tests, which need a drain that blocks.
 	drainIdentity func(ctx context.Context, st *Store, slots int) (int, error)
+}
+
+// DefaultIdlePoll is how long the claim loop sleeps after an empty pass. It is
+// what runQueue always hardcoded; Runner.IdlePoll replaces it for embedders that
+// ask for a shorter wait.
+const DefaultIdlePoll = 500 * time.Millisecond
+
+// idlePoll is the claim loop's configured wait: Runner.IdlePoll when positive,
+// DefaultIdlePoll otherwise.
+func (r *Runner) idlePoll() time.Duration {
+	if r.IdlePoll > 0 {
+		return r.IdlePoll
+	}
+	return DefaultIdlePoll
 }
 
 // DefaultIngestRunners is how many documents may be in flight at once.
@@ -314,7 +334,7 @@ func (r *Runner) runQueue(claim, work context.Context) {
 			free <- struct{}{}
 			select {
 			case <-ctx.Done():
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(r.idlePoll()):
 			}
 		}
 	}

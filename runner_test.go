@@ -341,6 +341,179 @@ func TestRunner_WorksAnIndexAddedAfterStart(t *testing.T) {
 	waitFor(t, "the late index's job to finish", func() bool { return jobCount(t, st, "done") == 1 })
 }
 
+// The idle wait is the embedder's to shorten: a job enqueued while the claim
+// loop sits idle is claimed promptly when IdlePoll is small, not after the
+// 500ms the loop used to hardcode.
+func TestRunner_ShortIdlePollWakesOnEnqueue(t *testing.T) {
+	reg, err := OpenScopedRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.Close() })
+	st, err := reg.Get("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release := make(chan struct{})
+	closed := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-closed:
+		default:
+			close(release)
+			close(closed)
+		}
+	})
+	var claimedAt atomic.Int64
+	r := &Runner{
+		Stores: reg,
+		NewWorker: func(s *Store) (*Worker, error) {
+			return &Worker{Store: s, Fetcher: func(ctx context.Context, _ string) (Fetched, error) {
+				claimedAt.Store(time.Now().UnixNano())
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+				return Fetched{Data: []byte("a short note")}, nil
+			}}, nil
+		},
+		Runners:  1,
+		Notef:    t.Logf,
+		IdlePoll: 20 * time.Millisecond,
+	}
+	r.Start(context.Background())
+	t.Cleanup(func() {
+		r.CutOff()
+		<-r.Done()
+	})
+
+	// Let the loop run its idle pass and go to sleep on the 20ms wait, so the
+	// enqueue lands on an idle queue — the case the 500ms poll used to tax.
+	time.Sleep(100 * time.Millisecond)
+	enqueued := time.Now()
+	if _, err := st.Enqueue("file:///notes.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the job to be claimed", func() bool { return claimedAt.Load() != 0 })
+	close(closed)
+	close(release)
+	if el := time.Unix(0, claimedAt.Load()).Sub(enqueued); el > 250*time.Millisecond {
+		t.Fatalf("job enqueued to an idle queue waited %s to be claimed — "+
+			"IdlePoll=20ms was not honored", el)
+	}
+}
+
+// The composition an in-process embedder's tests need: a job wait costs the
+// work time, not up to 500ms of idle poll. Worker fetch timestamps
+// enqueue-to-start; with a short IdlePoll the wait must be bounded by the work
+// itself.
+func TestRunner_JobWaitWithoutPollTax(t *testing.T) {
+	reg, err := OpenScopedRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.Close() })
+	st, err := reg.Get("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only job 1 is queued before Start. Job 2 must be enqueued WHILE THE CLAIM
+	// LOOP SITS IDLE: with the queue non-empty, the loop claims job 2 the moment
+	// job 1's runner returns its token, never taking the idle branch, and the
+	// gap between starts measures work time under any poll interval — 20ms and
+	// 500ms alike — so the test could not fail.
+	if _, err := st.Enqueue("file:///notes-0.md", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	const work = 80 * time.Millisecond
+	var starts [2]time.Time
+	var next atomic.Int32
+	r := &Runner{
+		Stores: reg,
+		NewWorker: func(s *Store) (*Worker, error) {
+			return &Worker{Store: s, Fetcher: func(ctx context.Context, _ string) (Fetched, error) {
+				i := int(next.Add(1)) - 1
+				if i < len(starts) {
+					starts[i] = time.Now()
+				}
+				select {
+				case <-time.After(work):
+				case <-ctx.Done():
+				}
+				return Fetched{Data: []byte("a short note")}, nil
+			}}, nil
+		},
+		Runners:   1,
+		Notef:     t.Logf,
+		IdlePoll:  20 * time.Millisecond,
+	}
+	r.Start(context.Background())
+	t.Cleanup(func() {
+		r.CutOff()
+		<-r.Done()
+	})
+
+	// After job 1's work the queue is empty and the loop takes its idle branch.
+	// Wait past the loop's own empty-check (it happens the moment job 1's runner
+	// returns its token, microseconds after the done row lands) before enqueueing
+	// job 2, so the enqueue lands on a sleeping loop under any configuration.
+	waitFor(t, "job 1 to finish", func() bool { return jobCount(t, st, "done") == 1 })
+	time.Sleep(50 * time.Millisecond)
+	if _, err := st.Enqueue("file:///notes-1.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "both jobs to finish", func() bool { return jobCount(t, st, "done") == 2 })
+
+	// One runner, so job 2 starts after job 1 ends. The gap between starts is
+	// job 1's work plus the done-detection delay plus the enqueue delay plus ONE
+	// idle-poll wake: work + ~60ms + one poll tick. A 500ms poll tax would widen
+	// the gap to ~580ms; the configured 20ms keeps it inside work + margin.
+	if gap := starts[1].Sub(starts[0]); gap > work+250*time.Millisecond {
+		t.Fatalf("second job started %s after the first for %s of work — "+
+			"the wait carries poll tax, not work time", gap, work)
+	}
+}
+
+// Zero IdlePoll resolves to the 500ms default — the interval the loop always
+// used — and the queue works as before.
+func TestRunner_DefaultIdlePollUnchanged(t *testing.T) {
+	if DefaultIdlePoll != 500*time.Millisecond {
+		t.Fatalf("DefaultIdlePoll = %s, want 500ms", DefaultIdlePoll)
+	}
+	if got := (&Runner{}).idlePoll(); got != DefaultIdlePoll {
+		t.Fatalf("zero IdlePoll resolved to %s, want %s", got, DefaultIdlePoll)
+	}
+	if got := (&Runner{IdlePoll: -time.Second}).idlePoll(); got != DefaultIdlePoll {
+		t.Fatalf("negative IdlePoll resolved to %s, want %s", got, DefaultIdlePoll)
+	}
+	if got := (&Runner{IdlePoll: 20 * time.Millisecond}).idlePoll(); got != 20*time.Millisecond {
+		t.Fatalf("IdlePoll=20ms resolved to %s", got)
+	}
+
+	// Behavior otherwise unchanged: a job on the default queue is claimed and
+	// finished by a Runner that asked for nothing.
+	reg, err := OpenScopedRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.Close() })
+	st, err := reg.Get("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Enqueue("file:///notes.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	startRunner(t, reg, 1, func(s *Store) *Worker {
+		return &Worker{Store: s, Fetcher: func(ctx context.Context, _ string) (Fetched, error) {
+			return Fetched{Data: []byte("a short note")}, nil
+		}}
+	})
+	waitFor(t, "the job to finish", func() bool { return jobCount(t, st, "done") == 1 })
+}
+
 // Drain before Start has nothing to wait for.
 func TestRunnerDrain_BeforeStartReturns(t *testing.T) {
 	if !(&Runner{}).Drain(time.Hour) {
