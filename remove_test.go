@@ -14,6 +14,9 @@ import (
 // as DocumentHash. HTML is used because its extracted text differs from its
 // bytes, so a worker that hashed the text would fail here.
 func TestDocuments_HashIsSha256OfSourceBytes(t *testing.T) {
+	if !HavePandoc() {
+		t.Skip("pandoc not on PATH — .html extraction routes through pandoc (`raglit doctor` has the install hint)")
+	}
 	s := openMem(t)
 	ctx := context.Background()
 	src := filepath.Join(t.TempDir(), "a.html")
