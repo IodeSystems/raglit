@@ -3,6 +3,7 @@ package raglit
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -322,5 +323,62 @@ func TestTheGuardsOwnPatternsStillBite(t *testing.T) {
 	if len(shapes) != 4 || len(ownShapes) != 2 {
 		t.Errorf("shapes=%d ownShapes=%d; a check was added or removed and this test "+
 			"was not told", len(shapes), len(ownShapes))
+	}
+}
+
+// TestGuidanceNamesTheCheckForTheTouchedSurface — the guidance must name the
+// check for the surface a change touches, and the name must be one the repo
+// declares.
+//
+// The gap this pins: a one-line TSX comment change under web/ had no named
+// check, so the session ran the Go suite instead — 294 tests, 198s of tool
+// time, proving nothing about the surface it touched. The rule in CLAUDE.md is
+// the fix; this test is the pin, in the same tracked-file-content pattern as
+// TestNoRealMatterDetail: if the rule text goes, the build goes.
+func TestGuidanceNamesTheCheckForTheTouchedSurface(t *testing.T) {
+	b, err := os.ReadFile("CLAUDE.md")
+	if err != nil {
+		t.Fatalf("reading CLAUDE.md: %v", err)
+	}
+	guidance := string(b)
+
+	// The positive half: the rule names the check, the directory it runs from,
+	// the fresh-checkout install, and the fact the Go suite is not it.
+	for _, want := range []string{"npm run typecheck", "web/", "npm ci", "fresh checkout"} {
+		if !strings.Contains(guidance, want) {
+			t.Errorf("CLAUDE.md no longer names %q — the guidance for verifying a web/ change is gone", want)
+		}
+	}
+
+	// The absence half: the Go suite must not be OFFERED as the check for a
+	// web/ change. Anywhere the guidance mentions both web/ and the Go suite on
+	// one line, it must deny it, not offer it.
+	for i, line := range strings.Split(guidance, "\n") {
+		if strings.Contains(line, "web/") && strings.Contains(line, "go test") &&
+			!strings.Contains(strings.ToLower(line), "not") {
+			t.Errorf("CLAUDE.md line %d pairs web/ with the Go suite without denying it:\n    %s",
+				i+1, strings.TrimSpace(line))
+		}
+	}
+
+	// The coupling: the script the guidance names must be one web/package.json
+	// actually declares, so renaming the script in package.json breaks this test
+	// rather than leaving the guidance pointing at a command that no longer runs.
+	var pkg struct {
+		Scripts map[string]string `json:"scripts"`
+	}
+	pb, err := os.ReadFile(filepath.Join("web", "package.json"))
+	if err != nil {
+		t.Fatalf("reading web/package.json: %v", err)
+	}
+	if err := json.Unmarshal(pb, &pkg); err != nil {
+		t.Fatalf("parsing web/package.json: %v", err)
+	}
+	m := regexp.MustCompile("npm run ([A-Za-z0-9:_-]+)").FindStringSubmatch(guidance)
+	if m == nil {
+		t.Fatal("CLAUDE.md names no `npm run` command for a web/ change")
+	}
+	if declared, ok := pkg.Scripts[m[1]]; !ok || declared == "" {
+		t.Errorf("CLAUDE.md names `npm run %s`, which web/package.json does not declare", m[1])
 	}
 }

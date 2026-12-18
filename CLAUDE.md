@@ -22,6 +22,22 @@ this overrides the global Planning rule. Do not recreate plan/.
 - The raglit project's aw4 share is 0. aw4 schedules raglit work only when
   valued work in another project depends on it. Do not change the share.
 
+## Verifying a change
+
+The Go suite (`go test ./...`) is not the check for files under `web/`. A
+change under `web/` is verified by the typecheck script `web/package.json`
+declares:
+
+```
+cd web && npm ci && npm run typecheck
+```
+
+On a fresh checkout `web/node_modules` does not exist yet, so `npm ci` in
+`web/` comes first — `make web/node_modules/.package-lock.json` does the
+same install. `.github/workflows/ci.yml` runs the pair in that order.
+`TestGuidanceNamesTheCheckForTheTouchedSurface` in `noleak_test.go` pins this
+rule; removing the text fails the build.
+
 ## Leaks
 
 This repo is public. Tracked files must not name a real matter, a real person
