@@ -43,3 +43,27 @@ rule; removing the text fails the build.
 This repo is public. Tracked files must not name a real matter, a real person
 from a corpus, or an absolute home path; `TestNoRealMatterDetail` enforces it.
 Issue bodies in aw4 are private and may carry operator detail.
+
+## Sprint mechanics: blocked-node decisions
+
+When a node under your plan goes blocked on a question, classify the question
+before the node leaves the sprint:
+
+- **Decidable now** — a measurement, a probe, an RFX you can answer, or a
+  plan.decompose you can issue resolves it.
+- **Not decidable now** — no measurement in reach answers it.
+
+Decidable now: resolve it inside the sprint that discovered it. Run or
+dispatch the measurement, answer the RFX, or issue the decompose yourself —
+do not carry the node to backlog with the question open. A blocked node whose
+answer is a single probe must not outlive its sprint.
+
+Not decidable now: before the node leaves the sprint, record the question as
+an issue unknown (issue.add_unknown) with why the work turns on the answer,
+so the next sprint starts from the question, not a re-derivation.
+
+Sprint-end check, discharged by the sprint's tech_lead and PM as their own
+actions before closing the sprint: every blocked node the sprint carries has
+had its question classified; a blocked node whose answer is a single probe
+has been resolved, or explicitly re-scoped with a reason recorded on the
+node.
