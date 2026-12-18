@@ -213,7 +213,7 @@ function SearchPane({
   // than routing them to `undefined`.
   fallbackIndex: string;
   // The facet values selected in the URL (one per facet). Passed to /search
-  // as query params; the server binds them once the endpoint subtask lands.
+  // as query params the server binds.
   facets?: FacetFilter;
   // Toggle one facet value. `value` null clears the facet.
   onFacet?: (key: string, value: string | null) => void;
