@@ -61,8 +61,9 @@ sprint mechanics; this is knowledge, judged on provenance.
 ## Why the aw4-side generalization is not built here
 
 Sprint-end machinery only nudges for RFX-blocked work: rfxBlockNudge
-(internal/command/sprintidle.go:486 comment, :494 func; called at
-internal/command/sprint.go:2532) says whether the sprint's only remaining
+(internal/command/sprintidle.go:1119 comment, :1127 func; called at
+internal/command/sprint.go:3144 — aw4 code anchors as of main@9e0b490)
+says whether the sprint's only remaining
 work is blocked on open RFXs; the world's AllOpenRFXs/RFXOpened/MustAgreeRFX
 are fed from open RFXs only (internal/command/sprint.go:818-838). The 424
 blocked node's question was never an RFX, so no sprint-end check saw it. The
@@ -75,3 +76,51 @@ the sprint's tech_lead/PM before ending, instead of carrying it to backlog
 with the question unresolved"; issue.ingested 2026-12-08 04:52:22 PST,
 issue.triaged 05:04:00 PST), which must name its own migration of live
 instances. Nothing in this change touches a machine definition.
+
+## The declined test pin: why the rule is not pinned in noleak_test.go
+
+Reviewer follow-up pr_1ma5k2hj96bn9caaqas4cr#1 (proposed on
+st_1m9avav9tfzc4m69ey3fqt at 2026-12-18T22:06:32Z) asked whether this rule
+should be pinned by a test in noleak_test.go the way
+TestGuidanceNamesTheCheckForTheTouchedSurface pins "Verifying a change".
+Tech-lead decision: no pin. The reason, recorded so the question is not
+re-raised.
+
+The existing pin is not prose-preservation.
+TestGuidanceNamesTheCheckForTheTouchedSurface (noleak_test.go:338) has three
+halves: (1) substring matching on the rule's substance ("npm run
+typecheck", "web/", "npm ci", "fresh checkout"); (2) a negative half — any
+line pairing web/ with the Go suite must deny it — written for the real gap
+its comment names: "a one-line TSX comment change under web/ had no named
+check, so the session ran the Go suite instead — 294 tests, 198s of tool
+time, proving nothing about the surface it touched"; (3) a coupling — the
+`npm run` script CLAUDE.md names must be one web/package.json declares, so
+renaming the script on either side breaks the test instead of leaving the
+guidance pointing at a command that no longer runs. Halves 2 and 3 are why
+the test earns its keep: it pins a claim about a real check that runs, and a
+relationship between two artifacts in this repo.
+
+The sprint rule names nothing of the sort — no command, no path, no declared
+script, no external contract — nothing in this repository whose disappearance
+would make the rule point at nothing. A pin for it could therefore only be
+half 1: substring matching on prose. That is a trade, not a free catch. The
+positive half would catch the deletion the follow-up named: the rule text
+going away with the build green is exactly what a `strings.Contains` on the
+section's phrases detects — the same mechanism the existing test's own
+comment names, "if the rule text goes, the build goes" (noleak_test.go:337),
+and its positive half fails with "CLAUDE.md no longer names %q" when a
+phrase disappears. The price is that it fails on every rewording of a rule
+written for humans, which is ordinary maintenance, while catching nothing
+about whether the rule is followed — which is the failure that actually
+happened in sprint 424 (the blocked node carried on with its question
+unresolved and the sprint ended, above) and lives in aw4's sprint-end
+machinery, not here. A pin that cries wolf on every rewording while missing
+the real failure is the shape TestTheGuardsOwnPatternsStillBite
+(noleak_test.go:298) warns about — "A pattern that cries wolf is one somebody
+switches off" (noleak_test.go:317).
+
+The rule's real failure mode is behavioural, in aw4's sprint-end machinery,
+which this repo does not own and cannot test. The enforceable half belongs to
+aw4 issue i_1m9avcm968hfh9qqcrwvs8 (above); a test there would test behavior
+rather than wording. So: no pin, no change to noleak_test.go, no change to
+CLAUDE.md; this note is the record of the decision.
