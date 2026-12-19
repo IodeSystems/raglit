@@ -49,10 +49,14 @@ github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/iodesystems/agentkit v0.25.0 h1:SjP/4CyiSW2lf+sDgiWN6UNnYlBLu82qFxw4cCjyUSs=
 github.com/iodesystems/agentkit v0.25.0/go.mod h1:QknznlQRmU0Ywotk64RrZVAYKH+8HBw4Uhfg2HdQ8As=
+github.com/iodesystems/agentkit v0.53.0 h1:gd9qzAMwgBNwzK45aZ6Rd9FHppu1Lyl2dSBf/TggfOs=
+github.com/iodesystems/agentkit v0.53.0/go.mod h1:55NugC69O+Jer+8pMZhpXatYsHTe7YiPJtSqJPczVMM=
 github.com/iodesystems/gwag/v2 v2.11.0 h1:iKCeD+4n7sXDkdUnJRzZrPicc3mv/IjSbeuNa7oP24E=
 github.com/iodesystems/gwag/v2 v2.11.0/go.mod h1:SWXgRoavRjPPEiUUF3bxJ9KA/FKTeIZQR8KRTSSTUi4=
 github.com/iodesystems/openai-claude-api-shim v0.5.0 h1:jXVz48LGnJ/fB9uf4GTM9JiPL06d1IaQx6nQoovZ+ug=
 github.com/iodesystems/openai-claude-api-shim v0.5.0/go.mod h1:AyPLwyzGcME+wU6ggxHvDj8s0tek7NFx/vbZHhog0nM=
+github.com/iodesystems/openai-claude-api-shim v0.7.0 h1:oKEvLSgcbjBlG4sAt8QLkhsH/uz6pfNGILrvA0YZEHo=
+github.com/iodesystems/openai-claude-api-shim v0.7.0/go.mod h1:AyPLwyzGcME+wU6ggxHvDj8s0tek7NFx/vbZHhog0nM=
 github.com/iodesystems/poly-lsp-mcp v0.5.4 h1:t7YwSw337ZZ3t2Us7HjLaOFUQDc4hStUdFLJjwCBLtc=
 github.com/iodesystems/poly-lsp-mcp v0.5.4/go.mod h1:i0jMICFPI69rCrno7zh8YQ+9EVHeviZ3ZhvVC7p0sow=
 github.com/iodesystems/sqlc-go-codegen-metaquery v1.7.0 h1:Hs4F5H+x/KWuX9N0/K1rQ812xYz8f4E+luXk1KtJQ4o=
