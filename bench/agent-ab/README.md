@@ -19,6 +19,19 @@ copy of the corpus plus filler, a fresh raglit home, and a throwaway daemon on
 its own root and port (`bench/raglitd.py`), so the user's daemon and indexes
 are never touched.
 
+## Mocked run (no paid calls)
+
+`mockembed.py` (deterministic hash vectors over `/v1/embeddings`) and
+`mockclaude.py` (recorded-shaped `claude -p` stream-json, canned per
+question and per arm) let the harness run end-to-end offline: build a
+`raglit` binary, put `mockclaude.py` on `PATH` as `claude`, start
+`mockembed.py`, and run `run.py --filler 0 --no-ledger` against the
+fixture corpus with a `--only` subset. This proves the harness, scoring,
+`summary.md` shape and the per-arm `tool_result_chars` accounting only:
+canned answers and tool-result sizes say nothing about a real model's
+retrieval or the 2.0x bound, and `--no-ledger` keeps the mock row out of
+`ledger.jsonl`. The live run above is still the only proof of the bound.
+
 ## The corpus
 
 `corpus/` is fictional (Thornbury Instruments): HR policy, engineering docs and
