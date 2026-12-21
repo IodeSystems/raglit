@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/iodesystems/raglit/internal/testlong"
 )
 
 // TestTwoWorktreesRunTheSuiteAtOnce proves the D4 isolation spec: two
@@ -19,6 +21,12 @@ func TestTwoWorktreesRunTheSuiteAtOnce(t *testing.T) {
 	if os.Getenv("RAGLIT_WORKTREE_ISOLATION") == "1" {
 		t.Skip("child worktree run of TestTwoWorktreesRunTheSuiteAtOnce")
 	}
+
+	// Two full ./... suite runs, in parallel, contend for CPU and the
+	// build cache; under landing load the pair exceeds the 2m per-test
+	// budget even though it finishes in well under a minute idle.
+	p := testlong.Declare(t, "runs the full test suite in two linked worktrees in parallel", "worktrees")
+	p.Total(2)
 
 	root, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
 	if err != nil {
@@ -69,6 +77,7 @@ func TestTwoWorktreesRunTheSuiteAtOnce(t *testing.T) {
 			cmd.Env = append(os.Environ(), "RAGLIT_WORKTREE_ISOLATION=1")
 			out, err := cmd.CombinedOutput()
 			results[i] = result{dir: dir, out: out, err: err}
+			p.Step(1)
 		}(i, dir)
 	}
 	wg.Wait()
