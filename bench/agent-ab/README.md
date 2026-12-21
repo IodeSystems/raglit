@@ -11,7 +11,12 @@ output tokens, turns, tool calls, characters of tool results, cost and wall
 time, and scores the answer against regexes in `questions.json`. A wrong answer
 is not a saving, so read the `correct` column first.
 
-    bench/agent-ab/run.py --out /tmp/ab --llm-url URL --reps 3 [--model haiku]
+    bench/agent-ab/run.py --out /tmp/ab --llm-url URL --reps 3 --filler 293 [--model haiku]
+
+The live run is pending an explicit owner-funded update and is never run by
+an agent session: see [RUNBOOK.md](RUNBOOK.md) for the canonical
+321-file command (28 committed files + 293 filler; the default
+`--filler 300` makes 328), the cost, and how to read and record the result.
 
 `--llm-url` is the OpenAI-compatible endpoint for the raglit arm's embedder
 (`--embed-model`, default `nomic-embed-text`). Everything runs under `--out`: a
