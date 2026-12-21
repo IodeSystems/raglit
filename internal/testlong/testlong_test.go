@@ -21,7 +21,7 @@ type fakeTB struct {
 	fatals     []string
 }
 
-func (f *fakeTB) Helper() {}
+func (f *fakeTB) Helper()                      {}
 func (f *fakeTB) Logf(format string, a ...any) { f.logs = append(f.logs, fmt.Sprintf(format, a...)) }
 func (f *fakeTB) Fatalf(format string, a ...any) {
 	f.fatalCalls++
