@@ -86,8 +86,11 @@ func committedLeg(run gitLinesFunc) ([]string, bool) {
 // changedGoFiles returns the sorted, de-duplicated set of existing Go
 // files changed against main, by the enumerations described on
 // TestChangedGoFilesAreGofmtClean. A missing ancestor base degrades to
-// the parent, then to all tracked .go files; it skips only when git or
-// gofmt is unavailable, naming the reason.
+// the parent, then to HEAD~1; if no ancestor base exists at all, the
+// committed leg is dropped and only the worktree and untracked legs
+// are checked, so a committed-only single-commit hand-off cannot be
+// told from base and is not gated by this leg. It skips only when git
+// or gofmt is unavailable, naming the reason.
 func changedGoFiles(t *testing.T) []string {
 	t.Helper()
 
@@ -193,8 +196,10 @@ func TestCommittedLegDegradesToParent(t *testing.T) {
 }
 
 // TestCommittedLegNoAncestor proves that when every ancestor base fails,
-// committedLeg reports no base (so the caller falls back to all tracked
-// files) instead of returning an empty set that would pass by silence.
+// committedLeg reports no base (so the caller drops the committed leg
+// and checks only the worktree and untracked legs, leaving a
+// committed-only single-commit hand-off ungated by that leg) instead
+// of returning an empty set that would pass by silence.
 func TestCommittedLegNoAncestor(t *testing.T) {
 	seen := []string{}
 	run := func(args ...string) ([]string, error) {
