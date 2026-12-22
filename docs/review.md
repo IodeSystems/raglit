@@ -45,10 +45,12 @@ is not seen by the scan, so the test stays undeclared at runtime.
 
 Run `make fmt` before presenting a hand-off.
 
-`make fmt` runs `gofmt -s -w` over the Go files changed against `main` —
-committed, staged or unstaged, and untracked — and nothing else, so
-pre-existing unformatted files on base are left alone and the diff stays
-the change. `TestChangedGoFilesAreGofmtClean` (root `fmt_test.go`) checks
+`make fmt` runs `gofmt -s -w` over the Go files changed by this
+hand-off — committed against `main...HEAD`, staged or unstaged against
+`HEAD`, and untracked — and nothing else, so pre-existing unformatted
+files on base are left alone and the diff stays the change. The worktree
+leg is against `HEAD`, not `main`, so files `main` changed since the
+branch was cut are not mistaken for this change's files. `TestChangedGoFilesAreGofmtClean` (root `fmt_test.go`) checks
 the same changed set with `gofmt -s -l` and fails naming every offender,
 with the `gofmt -s -d` diff to inspect it; it skips only when git or the
 `main` ref is unavailable, naming the reason. The hand-off test plan runs

@@ -23,9 +23,11 @@ import (
 // The set is changed files only, never the whole tree, so pre-existing
 // unformatted files on base do not fail a change that did not touch them.
 // The enumeration covers committed changes (main...HEAD), staged and
-// unstaged changes against main, and untracked .go files: a hand-off made
+// unstaged changes against HEAD, and untracked .go files: a hand-off made
 // before committing must be gated too, not pass because HEAD has not moved
-// yet. It skips only when git or the main ref is unavailable, naming the
+// yet. The worktree leg is against HEAD, not main, so files main changed
+// since this branch was cut are not mistaken for this change's files. It
+// skips only when git or the main ref is unavailable, naming the
 // reason; a gofmt failure is a failure, not a skip.
 func TestChangedGoFilesAreGofmtClean(t *testing.T) {
 	files := changedGoFiles(t)
@@ -83,9 +85,9 @@ func changedGoFiles(t *testing.T) []string {
 	if err != nil {
 		t.Skipf("skipping gofmt gate: changed Go files unavailable from git diff main...HEAD (git or main ref unavailable): %v", err)
 	}
-	worktree, err := gitLines("diff", "--name-only", "--diff-filter=ACMR", "main", "--", "*.go")
+	worktree, err := gitLines("diff", "--name-only", "--diff-filter=ACMR", "HEAD", "--", "*.go")
 	if err != nil {
-		t.Skipf("skipping gofmt gate: changed Go files unavailable from git diff main (git or main ref unavailable): %v", err)
+		t.Skipf("skipping gofmt gate: changed Go files unavailable from git diff HEAD (git unavailable): %v", err)
 	}
 	untracked, err := gitLines("ls-files", "--others", "--exclude-standard", "--", "*.go")
 	if err != nil {

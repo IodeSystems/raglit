@@ -20,8 +20,8 @@ cat "$OUT/fmt.log"
 ## Block 2 — the new gate test passes on the formatted change
 
 `TestChangedGoFilesAreGofmtClean` enumerates the same changed set as
-`make fmt` (committed, staged/unstaged, and untracked Go files against
-`main`) and runs `gofmt -s -l` on it.
+`make fmt` (committed against `main...HEAD`, staged/unstaged against
+`HEAD`, and untracked Go files) and runs `gofmt -s -l` on it.
 
 ```sh produces=fmt-test.log inputs=fmt_test.go,Makefile
 set -e
@@ -37,7 +37,7 @@ test: any offender fails the block and is named.
 ```sh produces=gofmt-l.log inputs=Makefile,fmt_test.go
 set -e
 {
-  files=$( { git diff --name-only --diff-filter=ACMR main...HEAD -- '*.go'; git diff --name-only --diff-filter=ACMR main -- '*.go'; git ls-files --others --exclude-standard -- '*.go'; } | sort -u )
+  files=$( { git diff --name-only --diff-filter=ACMR main...HEAD -- '*.go'; git diff --name-only --diff-filter=ACMR HEAD -- '*.go'; git ls-files --others --exclude-standard -- '*.go'; } | sort -u )
   echo "changed Go files:"
   printf '%s\n' "$files"
   if [ -n "$files" ]; then

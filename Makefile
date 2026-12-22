@@ -136,14 +136,15 @@ release-manifest: release-manifest-unsigned ## sign (websign) and upload raglit-
 	gh release upload $(VERSION) --repo IodeSystems/raglit --clobber $(RELEASE_DIR)/raglit-manifest.json $(RELEASE_DIR)/raglit-manifest.json.minisig
 
 # Hand-off formatting gate: format only the Go files changed against
-# main — committed (main...HEAD), staged/unstaged against main, and
+# main — committed (main...HEAD), staged/unstaged against HEAD, and
 # untracked — so pre-existing unformatted files on base are never
-# reformatted and `make fmt`'s diff stays the change. Run before
-# presenting a hand-off; TestChangedGoFilesAreGofmtClean checks the same
-# set.
+# reformatted and `make fmt`'s diff stays the change. The worktree leg
+# is against HEAD, not main, so files main changed since this branch was
+# cut are not mistaken for this change's files. Run before presenting a
+# hand-off; TestChangedGoFilesAreGofmtClean checks the same set.
 fmt: ## gofmt -s -w the Go files changed against main
 	@git rev-parse --verify --quiet main >/dev/null || { echo "make fmt: 'main' ref unavailable"; exit 1; }
-	@files=$$( { git diff --name-only --diff-filter=ACMR main...HEAD -- '*.go'; git diff --name-only --diff-filter=ACMR main -- '*.go'; git ls-files --others --exclude-standard -- '*.go'; } | sort -u ); \
+	@files=$$( { git diff --name-only --diff-filter=ACMR main...HEAD -- '*.go'; git diff --name-only --diff-filter=ACMR HEAD -- '*.go'; git ls-files --others --exclude-standard -- '*.go'; } | sort -u ); \
 	 if [ -z "$$files" ]; then echo "make fmt: no Go files changed against main"; exit 0; fi; \
 	 echo "make fmt: $$files"; \
 	 printf '%s\n' $$files | while IFS= read -r f; do [ -f "$$f" ] && gofmt -s -w "$$f"; done
