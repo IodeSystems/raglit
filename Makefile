@@ -140,11 +140,24 @@ release-manifest: release-manifest-unsigned ## sign (websign) and upload raglit-
 # untracked — so pre-existing unformatted files on base are never
 # reformatted and `make fmt`'s diff stays the change. The worktree leg
 # is against HEAD, not main, so files main changed since this branch was
-# cut are not mistaken for this change's files. Run before presenting a
-# hand-off; TestChangedGoFilesAreGofmtClean checks the same set.
+# cut are not mistaken for this change's files. A missing `main` ref
+# degrades to HEAD^/HEAD~1, then to the worktree and untracked legs
+# only (no ancestor base cannot be told from base, and an all-tracked
+# scan would reformat pre-existing unformatted files on base),
+# matching TestChangedGoFilesAreGofmtClean; each git call is checked
+# so a failure exits 1 instead of formatting an empty set. Run before
+# presenting a hand-off.
 fmt: ## gofmt -s -w the Go files changed against main
-	@git rev-parse --verify --quiet main >/dev/null || { echo "make fmt: 'main' ref unavailable"; exit 1; }
-	@files=$$( { git diff --name-only --diff-filter=ACMR main...HEAD -- '*.go'; git diff --name-only --diff-filter=ACMR HEAD -- '*.go'; git ls-files --others --exclude-standard -- '*.go'; } | sort -u ); \
+	@command -v git >/dev/null && command -v gofmt >/dev/null || { echo "make fmt: git or gofmt unavailable"; exit 1; }; \
+	 if committed=$$(git diff --name-only --diff-filter=ACMR main...HEAD -- '*.go'); then :; \
+	 elif committed=$$(git diff --name-only --diff-filter=ACMR 'HEAD^...HEAD' -- '*.go'); then :; \
+	 elif committed=$$(git diff --name-only --diff-filter=ACMR 'HEAD~1...HEAD' -- '*.go'); then :; \
+	 else committed=""; fi; \
+	 wt=""; \
+	 if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then \
+	   wt=$$(git diff --name-only --diff-filter=ACMR HEAD -- '*.go') || { echo "make fmt: git diff HEAD failed"; exit 1; }; fi; \
+	 untracked=$$(git ls-files --others --exclude-standard -- '*.go') || { echo "make fmt: git ls-files failed"; exit 1; }; \
+	 files=$$(printf '%s\n%s\n%s\n' "$$committed" "$$wt" "$$untracked" | grep -v '^$$' | sort -u); \
 	 if [ -z "$$files" ]; then echo "make fmt: no Go files changed against main"; exit 0; fi; \
 	 echo "make fmt: $$files"; \
 	 printf '%s\n' $$files | while IFS= read -r f; do [ -f "$$f" ] && gofmt -s -w "$$f"; done

@@ -50,12 +50,18 @@ hand-off — committed against `main...HEAD`, staged or unstaged against
 `HEAD`, and untracked — and nothing else, so pre-existing unformatted
 files on base are left alone and the diff stays the change. The worktree
 leg is against `HEAD`, not `main`, so files `main` changed since the
-branch was cut are not mistaken for this change's files. `TestChangedGoFilesAreGofmtClean` (root `fmt_test.go`) checks
+branch was cut are not mistaken for this change's files. A missing
+`main` ref degrades instead of skipping: the committed leg falls back
+to `HEAD^`/`HEAD~1`, and the worktree and untracked legs are always
+gathered. With no ancestor base at all a committed-only change cannot
+be told from base, so the committed leg is dropped rather than
+scanning every tracked file — 37 untouched files on base are already
+unformatted, and that scan would fail every hand-off on base dirt. `TestChangedGoFilesAreGofmtClean` (root `fmt_test.go`) checks
 the same changed set with `gofmt -s -l` and fails naming every offender,
-with the `gofmt -s -d` diff to inspect it; it skips only when git or the
-`main` ref is unavailable, naming the reason. The hand-off test plan runs
-`make fmt`, then that test, then a `gofmt -s -l` assertion over the
-changed set.
+with the `gofmt -s -d` diff to inspect it; it skips only when git or
+gofmt themselves are unavailable, naming the reason. The hand-off test
+plan runs `make fmt`, then that test, then a `gofmt -s -l` assertion
+over the changed set, plus a negative control in a no-`main` checkout.
 
 Formatting is the dev's hand-off work, not a review finding. A review
 round is spent on substance; whitespace-only refusals waste it.
