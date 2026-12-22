@@ -40,3 +40,20 @@ directly in the test function's body, passing that test's own `t`, with
 the reason and unit written as string literals. A `Declare` hidden in a
 helper, forwarded through another `testing.TB`, or built from variables
 is not seen by the scan, so the test stays undeclared at runtime.
+
+## Format before presenting
+
+Run `make fmt` before presenting a hand-off.
+
+`make fmt` runs `gofmt -s -w` over the Go files changed against `main` —
+committed, staged or unstaged, and untracked — and nothing else, so
+pre-existing unformatted files on base are left alone and the diff stays
+the change. `TestChangedGoFilesAreGofmtClean` (root `fmt_test.go`) checks
+the same changed set with `gofmt -s -l` and fails naming every offender,
+with the `gofmt -s -d` diff to inspect it; it skips only when git or the
+`main` ref is unavailable, naming the reason. The hand-off test plan runs
+`make fmt`, then that test, then a `gofmt -s -l` assertion over the
+changed set.
+
+Formatting is the dev's hand-off work, not a review finding. A review
+round is spent on substance; whitespace-only refusals waste it.

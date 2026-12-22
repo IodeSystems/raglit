@@ -18,7 +18,7 @@ ifeq ($(GOBIN),)
 GOBIN   := $(shell go env GOPATH)/bin
 endif
 
-.PHONY: build install stamped release release-manifest release-manifest-unsigned test lint clean web web-dev generate notices
+.PHONY: build install stamped release release-manifest release-manifest-unsigned test lint clean web web-dev generate notices fmt
 
 # Codegen runs OUR sqlc, never the one on PATH.
 #
@@ -134,6 +134,19 @@ release-manifest: release-manifest-unsigned ## sign (websign) and upload raglit-
 	websign sign -env .env.local -comment "raglit $(VERSION) manifest" -o $(RELEASE_DIR)/raglit-manifest.json.minisig $(RELEASE_DIR)/raglit-manifest.json
 	minisign -V -p cmd/raglit/minisign.pub -m $(RELEASE_DIR)/raglit-manifest.json | grep -qx 'Trusted comment: raglit $(VERSION) manifest'
 	gh release upload $(VERSION) --repo IodeSystems/raglit --clobber $(RELEASE_DIR)/raglit-manifest.json $(RELEASE_DIR)/raglit-manifest.json.minisig
+
+# Hand-off formatting gate: format only the Go files changed against
+# main — committed (main...HEAD), staged/unstaged against main, and
+# untracked — so pre-existing unformatted files on base are never
+# reformatted and `make fmt`'s diff stays the change. Run before
+# presenting a hand-off; TestChangedGoFilesAreGofmtClean checks the same
+# set.
+fmt: ## gofmt -s -w the Go files changed against main
+	@git rev-parse --verify --quiet main >/dev/null || { echo "make fmt: 'main' ref unavailable"; exit 1; }
+	@files=$$( { git diff --name-only --diff-filter=ACMR main...HEAD -- '*.go'; git diff --name-only --diff-filter=ACMR main -- '*.go'; git ls-files --others --exclude-standard -- '*.go'; } | sort -u ); \
+	 if [ -z "$$files" ]; then echo "make fmt: no Go files changed against main"; exit 0; fi; \
+	 echo "make fmt: $$files"; \
+	 printf '%s\n' $$files | while IFS= read -r f; do [ -f "$$f" ] && gofmt -s -w "$$f"; done
 
 test:
 	go test ./... -count=1
