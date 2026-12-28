@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -164,6 +166,194 @@ func buildInput(name string) bool {
 		return true
 	}
 	return false
+}
+
+// treeFingerprint is a content identity for the source tree at dir: it
+// changes when, and only when, the bytes that affect a build change. It is
+// policy-free — it says nothing about whether to rebuild, only what the tree
+// currently is — so the daemon's gate can compare it against the last attempt.
+//
+// In a git tree the identity is HEAD plus a hash of the dirty state over
+// build inputs: each dirty build-input file's status and content hash.
+// Porcelain status alone cannot tell two edits to the same file apart (both
+// read ` M`), and HEAD alone cannot tell a dirty tree from a clean one, so
+// both halves are needed. Outside git — the test fixtures, and a tree whose
+// history is unavailable — it falls back to walking the build inputs and
+// hashing path and content.
+//
+// web/dist, .git, node_modules and testdata are never inputs in either path:
+// web/dist is the build's own output, and hashing it would let a build
+// retrigger itself. Mtimes are never consulted — a file touched but not
+// edited, or rewritten with identical bytes, keeps the same fingerprint.
+// An empty result means unknown (no such directory, git state unreadable,
+// a file unhashable); a caller must not treat unknown as "changed".
+func treeFingerprint(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return ""
+	}
+	if head, ok := gitHead(dir); ok {
+		dirty, ok := gitDirtyHash(dir)
+		if !ok {
+			return ""
+		}
+		h := sha256.New()
+		fmt.Fprintf(h, "git %s %s\n", head, dirty)
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	return walkFingerprint(dir)
+}
+
+// gitHead returns the HEAD commit of the repository containing dir, or ok=false
+// when there is no readable HEAD — no repository, no commits yet, or no git.
+func gitHead(dir string) (string, bool) {
+	if _, err := exec.LookPath("git"); err != nil {
+		return "", false
+	}
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return "", false
+	}
+	head := strings.TrimSpace(string(out))
+	if head == "" || strings.ContainsAny(head, " \t\r\n") {
+		return "", false
+	}
+	return head, true
+}
+
+// gitDirtyHash hashes the dirty build inputs of the repository containing
+// dir: for each, its porcelain XY status and the hash of its current content
+// (or an "absent" marker for a deletion). Non-build inputs are ignored, so
+// editing a note or churning web/dist leaves the hash alone. ok=false when
+// the dirty state cannot be read, which makes the whole fingerprint unknown
+// rather than pretending the tree is clean.
+func gitDirtyHash(dir string) (string, bool) {
+	if _, err := exec.LookPath("git"); err != nil {
+		return "", false
+	}
+	rootOut, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return "", false
+	}
+	root := strings.TrimSpace(string(rootOut))
+	if root == "" {
+		return "", false
+	}
+	out, err := exec.Command("git", "-C", root, "status", "--porcelain=v1", "--untracked-files=all").Output()
+	if err != nil {
+		return "", false
+	}
+	type dirtyEntry struct{ xy, rel string }
+	var entries []dirtyEntry
+	for _, line := range strings.Split(string(out), "\n") {
+		if line == "" {
+			continue
+		}
+		if len(line) < 4 || line[2] != ' ' {
+			return "", false
+		}
+		rel := line[3:]
+		if idx := strings.LastIndex(rel, " -> "); idx >= 0 {
+			rel = rel[idx+4:] // a rename reports "old -> new"; the new path is the tree's
+		}
+		if len(rel) >= 2 && rel[0] == '"' {
+			if unquoted, err := strconv.Unquote(rel); err == nil {
+				rel = unquoted
+			}
+		}
+		if !fingerprintInput(rel) {
+			continue
+		}
+		entries = append(entries, dirtyEntry{xy: line[:2], rel: rel})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].rel < entries[j].rel })
+	h := sha256.New()
+	for _, e := range entries {
+		full := filepath.Join(root, filepath.FromSlash(e.rel))
+		info, err := os.Stat(full)
+		switch {
+		case err != nil && os.IsNotExist(err):
+			fmt.Fprintf(h, "%s %s absent\n", e.xy, e.rel)
+		case err != nil || info.IsDir():
+			return "", false
+		default:
+			sum := hashFile(full)
+			if sum == "" {
+				return "", false
+			}
+			fmt.Fprintf(h, "%s %s %s\n", e.xy, e.rel, sum)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), true
+}
+
+// walkFingerprint hashes path and content over every build input under dir,
+// pruning the same directories sourceNewerThan prunes. It is the non-git
+// fallback for treeFingerprint. "" when a file cannot be hashed or the walk
+// fails: unknown, not an empty tree.
+func walkFingerprint(dir string) string {
+	h := sha256.New()
+	unknown := false
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			unknown = true
+			return nil
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "node_modules", "testdata":
+				if path != dir {
+					return filepath.SkipDir
+				}
+			}
+			if path == filepath.Join(dir, "web", "dist") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			unknown = true
+			return nil
+		}
+		if !fingerprintInput(filepath.ToSlash(rel)) {
+			return nil
+		}
+		sum := hashFile(path)
+		if sum == "" {
+			unknown = true
+			return nil
+		}
+		fmt.Fprintf(h, "%s\x00%s\n", filepath.ToSlash(rel), sum)
+		return nil
+	})
+	if err != nil || unknown {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// fingerprintInput reports whether a slash-separated path relative to a tree
+// root can affect the compiled binary: a build input (see buildInput) outside
+// .git, node_modules, testdata and the top-level web/dist build output. The
+// git and walk paths share it so both agree on what counts as the tree.
+func fingerprintInput(rel string) bool {
+	if rel == "" || rel == "." {
+		return false
+	}
+	parts := strings.Split(rel, "/")
+	for _, part := range parts[:len(parts)-1] {
+		switch part {
+		case ".git", "node_modules", "testdata":
+			return false
+		}
+	}
+	if len(parts) >= 2 && parts[0] == "web" && parts[1] == "dist" {
+		return false
+	}
+	return buildInput(parts[len(parts)-1])
 }
 
 // daemonSelfUpdate keeps the long-lived daemon on the current source, and is
