@@ -355,6 +355,101 @@ func fingerprintInput(rel string) bool {
 	return buildInput(parts[len(parts)-1])
 }
 
+// daemonRebuildBackoffBase is the wait before retrying a fingerprint whose
+// rebuild just failed. It doubles per consecutive failure of that same
+// fingerprint, up to daemonRebuildBackoffCap, so a tree that does not build
+// is retried a handful of times an hour, not once every poll.
+const daemonRebuildBackoffBase = 30 * time.Second
+
+// daemonRebuildBackoffCap bounds daemonRebuildBackoff: 8 minutes. Long
+// enough that a broken tree costs at most one build per cap, short enough
+// that fixing the tree is picked up without restarting the daemon.
+const daemonRebuildBackoffCap = 8 * time.Minute
+
+// daemonRebuildBackoff returns how long to wait after the failures-th
+// consecutive failure of one fingerprint (failures >= 1): base, 2*base,
+// 4*base, ... capped at daemonRebuildBackoffCap.
+func daemonRebuildBackoff(failures int) time.Duration {
+	if failures < 1 {
+		return daemonRebuildBackoffBase
+	}
+	d := daemonRebuildBackoffBase
+	for i := 1; i < failures; i++ {
+		if d >= daemonRebuildBackoffCap/2 {
+			return daemonRebuildBackoffCap
+		}
+		d *= 2
+	}
+	if d > daemonRebuildBackoffCap {
+		return daemonRebuildBackoffCap
+	}
+	return d
+}
+
+// daemonRebuildGate decides whether the daemon may rebuild for a tree
+// fingerprint, from the last attempt — success or failure. It is the
+// replacement for the mtime gate the daemon used to use: a failed build
+// never advanced the binary's mtime, and the stamped rule's `git checkout
+// -- web/dist` re-armed that gate on every turn, so one broken tree rebuilt
+// on every poll. Content does not churn that way: web/dist is not a
+// fingerprint input, and a fingerprint only moves when build inputs do.
+//
+// A changed fingerprint re-arms immediately, whatever backoff is running.
+// The same fingerprint after a success never rebuilds again in this
+// process; after a failure it rebuilds only once its backoff has elapsed,
+// and each retry starts from the base interval again only when the
+// fingerprint itself changed.
+type daemonRebuildGate struct {
+	lastFingerprint     string
+	consecutiveFailures int
+	nextRetryAt         time.Time
+}
+
+func (g *daemonRebuildGate) due(now time.Time, fingerprint string) bool {
+	if fingerprint == "" {
+		return false // unknown: never treat unreadable as changed
+	}
+	if fingerprint != g.lastFingerprint {
+		return true
+	}
+	if g.consecutiveFailures == 0 {
+		return false // last attempt succeeded; same tree, nothing to redo
+	}
+	return !now.Before(g.nextRetryAt)
+}
+
+func (g *daemonRebuildGate) recordSuccess(fingerprint string) {
+	g.lastFingerprint = fingerprint
+	g.consecutiveFailures = 0
+	g.nextRetryAt = time.Time{}
+}
+
+func (g *daemonRebuildGate) recordFailure(now time.Time, fingerprint string) {
+	if fingerprint != g.lastFingerprint {
+		g.consecutiveFailures = 0 // a new fingerprint starts its own backoff
+	}
+	g.lastFingerprint = fingerprint
+	g.consecutiveFailures++
+	g.nextRetryAt = now.Add(daemonRebuildBackoff(g.consecutiveFailures))
+}
+
+// daemonRebuildAttempt performs at most one rebuild for fingerprint at now,
+// through gate. It returns whether it attempted. A failure is recorded
+// against the fingerprint and reported exactly once — for this attempt —
+// however many polls pass during the backoff that follows.
+func daemonRebuildAttempt(gate *daemonRebuildGate, now time.Time, fingerprint string, rebuild func() error, report func(error)) bool {
+	if !gate.due(now, fingerprint) {
+		return false
+	}
+	if err := rebuild(); err != nil {
+		gate.recordFailure(now, fingerprint)
+		report(err)
+		return true
+	}
+	gate.recordSuccess(fingerprint)
+	return true
+}
+
 // daemonSelfUpdate keeps the long-lived daemon on the current source, and is
 // where raglit departs from dun.
 //
@@ -387,18 +482,23 @@ func daemonSelfUpdate(drain func()) {
 	// two commits behind — which is exactly what it did.
 	running := hashFile(exe)
 	pending := false
+	// The gate remembers the fingerprint of the last attempt, success or
+	// failure, so a broken tree is not rebuilt on every poll. It lives in
+	// this process: after a re-exec the new process attempts the current
+	// fingerprint once, and a deterministic rebuild of the same tree then
+	// yields the same binary hash, so the adoption check below does not
+	// fire a second re-exec for it.
+	gate := &daemonRebuildGate{}
 	for range time.Tick(daemonWatchInterval) {
 		if !pending {
-			if st, err := os.Stat(exe); err == nil && sourceNewerThan(srcDir, st.ModTime()) {
-				fmt.Fprintln(os.Stderr, "raglit daemon: source changed — rebuilding…")
-				if err := rebuildRaglit(srcDir, exe); err != nil {
+			daemonRebuildAttempt(gate, time.Now(), treeFingerprint(srcDir),
+				func() error {
+					fmt.Fprintln(os.Stderr, "raglit daemon: source changed — rebuilding…")
+					return rebuildRaglit(srcDir, exe)
+				},
+				func(err error) {
 					fmt.Fprintf(os.Stderr, "raglit daemon: rebuild failed (%v) — staying on the current build\n", err)
-					// Not retried on a timer: a tree that does not compile is the
-					// normal state mid-edit, and a warning every few seconds is one
-					// nobody reads. The next source change tries again.
-					continue
-				}
-			}
+				})
 			// Adopt whatever is on disk, whoever built it — this daemon's own
 			// rebuild, a `make install`, or a CLI that self-updated. The question
 			// is only ever "is the file different from what I am running", and it
@@ -417,7 +517,8 @@ func daemonSelfUpdate(drain func()) {
 		// CLI to one re-exec per invocation; on a process that lives for days it
 		// would mean the daemon tracks its source exactly once and then never
 		// again. Nothing loops here without it: after the exec the running image
-		// and the file agree, and the file is newer than the source.
+		// and the file agree, so the adoption check does not fire again for the
+		// same file.
 		reexecFailed(syscall.Exec(exe, os.Args, os.Environ()))
 	}
 }

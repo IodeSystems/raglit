@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -281,5 +282,184 @@ func TestHashFileSeesAReplacedBinary(t *testing.T) {
 	}
 	if hashFile(filepath.Join(t.TempDir(), "absent")) != "" {
 		t.Error("a missing file returned a hash")
+	}
+}
+
+// The gate, not the clock, decides: after an attempt — successful or not —
+// the same fingerprint never rebuilds again, and churn that does not move
+// the fingerprint (web/dist output, mtime-only touches) is not a rebuild
+// trigger. Only a content change does. This drives the same
+// daemonRebuildAttempt the daemon's poll loop calls, against a real tree
+// whose fingerprint comes from treeFingerprint.
+func TestDaemonSelfUpdateGateSkipsUnchangedFingerprint(t *testing.T) {
+	dir := t.TempDir()
+	writeIn := func(rel, content string) string {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	now := time.Unix(1700000000, 0)
+	gate := &daemonRebuildGate{}
+	attempts, reports := 0, 0
+	fail := false
+	rebuild := func() error {
+		attempts++
+		if fail {
+			return errors.New("build failed")
+		}
+		return nil
+	}
+	report := func(err error) { reports++ }
+
+	main := writeIn("main.go", "package main // v1\n")
+	fp1 := treeFingerprint(dir)
+	if fp1 == "" {
+		t.Fatal("fingerprint was empty for a readable tree")
+	}
+	if !daemonRebuildAttempt(gate, now, fp1, rebuild, report) {
+		t.Fatal("first attempt was gated off — a never-attempted fingerprint must build")
+	}
+	if attempts != 1 || reports != 0 {
+		t.Fatalf("after first success: attempts=%d reports=%d, want 1 and 0", attempts, reports)
+	}
+	// web/dist churn and an mtime-only touch leave the fingerprint alone,
+	// so the next polls must not rebuild.
+	writeIn("web/dist/index.html", "built\n")
+	if err := os.Chtimes(main, now.Add(time.Hour), now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := treeFingerprint(dir); got != fp1 {
+		t.Fatalf("web/dist churn or mtime moved the fingerprint: %q -> %q", fp1, got)
+	}
+	if daemonRebuildAttempt(gate, now.Add(time.Minute), treeFingerprint(dir), rebuild, report) {
+		t.Fatal("unchanged fingerprint rebuilt after a successful attempt")
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts=%d after unchanged polls, want 1", attempts)
+	}
+	// A content change re-arms.
+	writeIn("main.go", "package main // v2\n")
+	fp2 := treeFingerprint(dir)
+	if fp2 == "" || fp2 == fp1 {
+		t.Fatalf("editing main.go did not change the fingerprint: %q -> %q", fp1, fp2)
+	}
+	if !daemonRebuildAttempt(gate, now.Add(2*time.Minute), fp2, rebuild, report) {
+		t.Fatal("changed fingerprint was gated off")
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts=%d after a content change, want 2", attempts)
+	}
+	// A failed attempt records its fingerprint too: the same tree must not
+	// rebuild (or report) again on the next poll.
+	fail = true
+	writeIn("main.go", "package main // v3\n")
+	fp3 := treeFingerprint(dir)
+	if fp3 == "" || fp3 == fp2 {
+		t.Fatalf("second edit did not change the fingerprint: %q -> %q", fp2, fp3)
+	}
+	if !daemonRebuildAttempt(gate, now.Add(3*time.Minute), fp3, rebuild, report) {
+		t.Fatal("changed fingerprint after a success was gated off")
+	}
+	if attempts != 3 || reports != 1 {
+		t.Fatalf("after failure: attempts=%d reports=%d, want 3 and 1", attempts, reports)
+	}
+	if daemonRebuildAttempt(gate, now.Add(3*time.Minute+daemonWatchInterval), fp3, rebuild, report) {
+		t.Fatal("unchanged fingerprint rebuilt on the poll after a failure")
+	}
+	if attempts != 3 || reports != 1 {
+		t.Fatalf("after gated poll: attempts=%d reports=%d, want 3 and 1", attempts, reports)
+	}
+	// Unknown fingerprint is never an attempt.
+	if daemonRebuildAttempt(gate, now.Add(4*time.Minute), "", rebuild, report) {
+		t.Fatal("unknown fingerprint was treated as changed")
+	}
+	if attempts != 3 || reports != 1 {
+		t.Fatalf("after unknown fingerprint: attempts=%d reports=%d, want 3 and 1", attempts, reports)
+	}
+}
+
+// A failing rebuild must not be retried every poll, and must not report on
+// every poll: retries wait a growing interval — base, doubling, capped —
+// and each attempt reports exactly once. A changed fingerprint re-arms
+// immediately and starts its own backoff from the base. Drives
+// daemonRebuildAttempt with a fake clock against a real tree.
+func TestDaemonSelfUpdateBackoffGrowsAndReportsOncePerAttempt(t *testing.T) {
+	dir := t.TempDir()
+	writeIn := func(rel, content string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeIn("main.go", "package main // v1\n")
+	fp := treeFingerprint(dir)
+	if fp == "" {
+		t.Fatal("fingerprint was empty for a readable tree")
+	}
+	gate := &daemonRebuildGate{}
+	attempts, reports := 0, 0
+	rebuild := func() error { attempts++; return errors.New("go: not found") }
+	report := func(err error) { reports++ }
+	attemptAt := func(now time.Time, fingerprint string) bool {
+		return daemonRebuildAttempt(gate, now, fingerprint, rebuild, report)
+	}
+
+	now := time.Unix(1700000000, 0)
+	if !attemptAt(now, fp) {
+		t.Fatal("first attempt was gated off")
+	}
+	if attempts != 1 || reports != 1 {
+		t.Fatalf("after first failure: attempts=%d reports=%d, want 1 and 1", attempts, reports)
+	}
+	// Intervals: base, doubling, then the cap twice in a row to prove it
+	// stops growing.
+	for i, interval := range []time.Duration{
+		daemonRebuildBackoffBase, 2 * daemonRebuildBackoffBase,
+		4 * daemonRebuildBackoffBase, 8 * daemonRebuildBackoffBase,
+		daemonRebuildBackoffCap, daemonRebuildBackoffCap,
+	} {
+		if attemptAt(now.Add(interval-time.Second), fp) {
+			t.Fatalf("retry fired %v after attempt %d, before its %v backoff elapsed", interval-time.Second, i+1, interval)
+		}
+		if attempts != i+1 || reports != i+1 {
+			t.Fatalf("during backoff %d: attempts=%d reports=%d, want %d and %d (reported once per attempt)", i, attempts, reports, i+1, i+1)
+		}
+		if !attemptAt(now.Add(interval), fp) {
+			t.Fatalf("retry did not fire once its %v backoff elapsed (attempt %d)", interval, i+2)
+		}
+		if attempts != i+2 || reports != i+2 {
+			t.Fatalf("after retry %d: attempts=%d reports=%d, want %d and %d", i+2, attempts, reports, i+2, i+2)
+		}
+		now = now.Add(interval)
+	}
+	// A changed fingerprint re-arms immediately, inside what would have
+	// been the capped wait, and its backoff starts from the base again.
+	writeIn("main.go", "package main // v2\n")
+	fp2 := treeFingerprint(dir)
+	if fp2 == "" || fp2 == fp {
+		t.Fatalf("editing main.go did not change the fingerprint: %q -> %q", fp, fp2)
+	}
+	if !attemptAt(now, fp2) {
+		t.Fatal("changed fingerprint waited out the previous fingerprint's backoff")
+	}
+	if attempts != 8 || reports != 8 {
+		t.Fatalf("after re-arm: attempts=%d reports=%d, want 8 and 8", attempts, reports)
+	}
+	if attemptAt(now.Add(daemonRebuildBackoffBase-time.Second), fp2) {
+		t.Fatal("new fingerprint's first failure used the old, grown backoff — it must restart at the base")
+	}
+	if !attemptAt(now.Add(daemonRebuildBackoffBase), fp2) {
+		t.Fatal("new fingerprint did not retry at the base interval")
+	}
+	if attempts != 9 || reports != 9 {
+		t.Fatalf("after new fingerprint's retry: attempts=%d reports=%d, want 9 and 9", attempts, reports)
 	}
 }
