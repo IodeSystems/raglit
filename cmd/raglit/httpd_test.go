@@ -534,10 +534,10 @@ func TestPruneEndpoint(t *testing.T) {
 // facetServer seeds one index with three documents that all match "token",
 // carrying distinct identity facets, so /search's facets field is observable
 // over the wire:
-//  - kind:        guide (a.md), reference (b.md), "" (c.md)
-//  - role_tag:    documentation (a.md), reference (b.md), "" (c.md)
-//  - content_tag: deploy (a.md), rollback (b.md), "" (c.md)
-//  - doc_type:    runbook (a.md), "" (b.md and c.md)
+//   - kind:        guide (a.md), reference (b.md), "" (c.md)
+//   - role_tag:    documentation (a.md), reference (b.md), "" (c.md)
+//   - content_tag: deploy (a.md), rollback (b.md), "" (c.md)
+//   - doc_type:    runbook (a.md), "" (b.md and c.md)
 func facetServer(t *testing.T) (*httptest.Server, *raglit.Registry) {
 	t.Helper()
 	home := raglit.Home(t.TempDir())
@@ -637,7 +637,9 @@ func TestSearchFacetParamNarrowsHits(t *testing.T) {
 	srv, _ := facetServer(t)
 	// Unfiltered: all three documents carry "token".
 	var unfiltered struct {
-		Hits   []struct{ Rel string `json:"rel"` }
+		Hits []struct {
+			Rel string `json:"rel"`
+		}
 		Facets []struct {
 			Key   string
 			Value string
@@ -653,7 +655,9 @@ func TestSearchFacetParamNarrowsHits(t *testing.T) {
 	}
 	// Filtered by kind=guide: only a.md matches.
 	var filtered struct {
-		Hits   []struct{ Rel string `json:"rel"` }
+		Hits []struct {
+			Rel string `json:"rel"`
+		}
 		Facets []struct {
 			Key   string
 			Value string
@@ -854,8 +858,8 @@ func TestIndexesReturnsTypes(t *testing.T) {
 
 	var out struct {
 		Indexes []struct {
-			Name  string                     `json:"name"`
-			Types []raglit.FieldsCoverage    `json:"types"`
+			Name  string                  `json:"name"`
+			Types []raglit.FieldsCoverage `json:"types"`
 		}
 	}
 	if err := json.Unmarshal([]byte(httpGet(t, srv.URL+"/indexes")), &out); err != nil {
