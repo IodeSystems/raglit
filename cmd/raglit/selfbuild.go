@@ -15,7 +15,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
 )
 
 // Dev self-update — a source-stamped raglit rebuilds itself when the tree
