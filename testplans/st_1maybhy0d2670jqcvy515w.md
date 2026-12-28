@@ -78,7 +78,7 @@ trap 'rm -rf "$R"' EXIT
 git --version
 git init -q -b main "$R"
 cd "$R"
-git config user.email test@example.invalid
+git config user.email test@example.com
 git config user.name Test
 printf 'tracked\n' > tracked.txt
 printf 'skip\n' > skip.txt
@@ -146,7 +146,7 @@ trap 'rm -rf "$R"' EXIT
 git --version
 git init -q -b main "$R"
 cd "$R"
-git config user.email test@example.invalid
+git config user.email test@example.com
 git config user.name Test
 python3 - <<'PY'
 import os
@@ -207,7 +207,7 @@ E=$(mktemp -d)
 trap 'rm -rf "$R" "$E"' EXIT
 git init -q -b main "$R"
 cd "$R"
-git config user.email test@example.invalid
+git config user.email test@example.com
 git config user.name Test
 printf 'x\n' > tracked.txt
 printf 'x\n' > skip.txt
@@ -254,7 +254,7 @@ S=$(mktemp -d)
 trap 'rm -rf "$R" "$E" "$S"' EXIT
 git init -q -b main "$S"
 cd "$S"
-git config user.email test@example.invalid
+git config user.email test@example.com
 git config user.name Test
 mkdir -p a b
 printf 'keep\n' > a/keep.txt
