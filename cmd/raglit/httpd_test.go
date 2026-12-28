@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,7 +15,9 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/iodesystems/raglit"
 	flag "github.com/spf13/pflag"
@@ -1181,5 +1184,88 @@ func TestProblemsEndpointDownClearedOnRecovery(t *testing.T) {
 	body = httpGet(t, srv.URL+"/api/problems?index=default")
 	if strings.Contains(body, `"kind":"endpoint-down"`) {
 		t.Fatalf("endpoint-down still present after recovery: %s", clip(body, 300))
+	}
+}
+
+// A daemon whose port is already held must exit on the bind, before setup:
+// no registry (or config, auth, handler) work, and a port-held failure. The
+// root is a path that does not exist yet, so any setup that ran —
+// OpenScopedRegistry, writeDaemonState — would create it; asserting it is
+// still absent is the absence case, against the port-held error as the
+// positive one.
+func TestHttpdHeldPortExitsBeforeSetup(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	addr := held.Addr().String()
+
+	root := filepath.Join(t.TempDir(), "root")
+	if err := runHttpd("daemon", []string{"--addr", addr, "--root", root}); err == nil {
+		t.Fatal("runHttpd on a held port returned nil — a second daemon should fail, not serve")
+	} else {
+		if !strings.Contains(err.Error(), "port held") || !strings.Contains(err.Error(), addr) {
+			t.Fatalf("error %q does not report a port-held failure on %s", err, addr)
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("error %v does not wrap EADDRINUSE", err)
+		}
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("setup ran before the bind failed: %s exists (stat err %v) — registry/config/auth/handler must come after the port", root, err)
+	}
+	// The holder is untouched: runHttpd failed on its own bind, not by
+	// taking the port, and the held listener still accepts connections.
+	conn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatalf("held listener no longer dialable after runHttpd: %v", err)
+	}
+	conn.Close()
+
+	// Positive case for the helper runHttpd now binds first: a free port
+	// opens, and a list whose second entry is held opens neither — the
+	// first listener is closed again, so a partial bind holds no port.
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeAddr := free.Addr().String()
+	free.Close()
+	lns, err := acquireListeners([]string{freeAddr})
+	if err != nil {
+		t.Fatalf("acquireListeners on a free port: %v", err)
+	}
+	for _, ln := range lns {
+		ln.Close()
+	}
+	if _, err := acquireListeners([]string{freeAddr, addr}); err == nil {
+		t.Fatal("acquireListeners with a held second bind returned nil")
+	} else if !strings.Contains(err.Error(), "port held") {
+		t.Fatalf("partial-bind error %q is not a port-held failure", err)
+	}
+	retry, err := net.Listen("tcp", freeAddr)
+	if err != nil {
+		t.Fatalf("partial bind left %s held: %v", freeAddr, err)
+	}
+	retry.Close()
+
+	// The main() half: daemon and review skip the self-update build that
+	// runs before dispatch, because daemonSelfUpdate covers rebuilds of
+	// the running daemon; other commands still get it.
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"raglit", "daemon"}, true},
+		{[]string{"raglit", "review"}, true},
+		{[]string{"raglit", "daemon", "--check"}, true},
+		{[]string{"raglit", "search", "x"}, false},
+		{[]string{"raglit", "index", "x"}, false},
+		{[]string{"raglit"}, false},
+	} {
+		if got := isDaemonSubcommand(tc.args); got != tc.want {
+			t.Errorf("isDaemonSubcommand(%v) = %v, want %v", tc.args, got, tc.want)
+		}
 	}
 }

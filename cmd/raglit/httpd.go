@@ -94,6 +94,28 @@ func runHttpd(subcmd string, args []string) error {
 		return restartDaemon(root, subcmd, args, *addr)
 	}
 
+	// Port first: open every listener before any setup work — registry,
+	// config, auth, handler. A port held by another process (the usual
+	// second-daemon case) must fail at once, before setup pays for work
+	// that will be thrown away, and before the daemon records state for
+	// a daemon that never served. main() likewise skips the self-update
+	// build for the daemon subcommand, so a held port costs no build
+	// either. The listeners stay open for the life of the server; the
+	// deferred close covers setup failing after the bind.
+	binds, err := parseListenList(*addr, defaultDaemonPort)
+	if err != nil {
+		return err
+	}
+	lns, err := acquireListeners(binds)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		for _, ln := range lns {
+			_ = ln.Close()
+		}
+	}()
+
 	reg, cfgHome, err := openDaemonRegistry(*homeFlag, *rootFlag)
 	if err != nil {
 		return err
@@ -230,10 +252,6 @@ func runHttpd(subcmd string, args []string) error {
 	// port) and `--stop` can signal it. Removed on clean shutdown.
 	// Record the first bind rather than the raw list: daemon.json is what a
 	// client DIALS, and a comma-separated list is not an address.
-	binds, err := parseListenList(*addr, defaultDaemonPort)
-	if err != nil {
-		return err
-	}
 	removeState, err := writeDaemonState(string(cfgHome), binds[0])
 	if err != nil {
 		return err
@@ -267,22 +285,12 @@ func runHttpd(subcmd string, args []string) error {
 		fmt.Fprintf(os.Stderr, "  http://%s/   review UI · OpenAPI /openapi.json · GraphQL /graphql · review workbench /attest/<index>\n", b)
 	}
 
-	// Every listener is opened BEFORE any is served, so a partial bind fails the
-	// whole start rather than leaving the daemon up on some of the addresses it
-	// was told to hold. Coming up on the loopback while silently failing to bind
-	// the VPN address is the failure that looks like "it works here" for hours.
-	var lns []net.Listener
-	for _, b := range binds {
-		ln, lerr := net.Listen("tcp", b)
-		if lerr != nil {
-			for _, open := range lns {
-				_ = open.Close()
-			}
-			return fmt.Errorf("listen %s: %w", b, lerr)
-		}
-		lns = append(lns, ln)
-	}
-
+	// The listeners were opened at the top of runHttpd, before setup, and
+	// every one of them was opened before any is served here — so a partial
+	// bind fails the whole start rather than leaving the daemon up on some
+	// of the addresses it was told to hold. Coming up on the loopback while
+	// silently failing to bind the VPN address is the failure that looks
+	// like "it works here" for hours.
 	errc := make(chan error, len(lns))
 	for _, ln := range lns {
 		go func(l net.Listener) { errc <- srv.Serve(l) }(ln)
@@ -291,6 +299,28 @@ func runHttpd(subcmd string, args []string) error {
 		return err
 	}
 	return nil
+}
+
+// acquireListeners opens every listener in binds, all before any is served.
+// A failure closes the ones already opened and reports a port-held failure
+// when the address is in use, so a partial bind leaves nothing holding a
+// port and the caller never runs setup for a daemon that cannot serve.
+func acquireListeners(binds []string) ([]net.Listener, error) {
+	var lns []net.Listener
+	for _, b := range binds {
+		ln, lerr := net.Listen("tcp", b)
+		if lerr != nil {
+			for _, open := range lns {
+				_ = open.Close()
+			}
+			if errors.Is(lerr, syscall.EADDRINUSE) {
+				return nil, fmt.Errorf("port held: listen %s: %w", b, lerr)
+			}
+			return nil, fmt.Errorf("listen %s: %w", b, lerr)
+		}
+		lns = append(lns, ln)
+	}
+	return lns, nil
 }
 
 // openDaemonRegistry opens the daemon's index registry: an explicit --home is the

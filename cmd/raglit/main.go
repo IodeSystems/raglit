@@ -19,7 +19,14 @@ func main() {
 	// Before anything else: a source-stamped build rebuilds itself when the tree
 	// changed and re-execs. No-op for a released binary (srcDir empty) and for
 	// spawned children. See selfbuild.go.
-	selfUpdate()
+	//
+	// Not for the daemon: daemonSelfUpdate already rebuilds and re-execs the
+	// running daemon, and runHttpd binds its ports before setup — so a daemon
+	// whose port is held must exit on the bind, not pay a full self-update
+	// build first.
+	if !isDaemonSubcommand(os.Args) {
+		selfUpdate()
+	}
 	installDaemonAuth()
 	if len(os.Args) < 2 {
 		// No command: run the setup wizard if this home isn't initialized yet,
@@ -39,6 +46,13 @@ func main() {
 		fmt.Fprintf(os.Stderr, "raglit: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// isDaemonSubcommand reports whether argv names a long-lived daemon entry
+// point (daemon, or review, which is the same daemon): the only commands
+// whose start must not pay a self-update build before binding their port.
+func isDaemonSubcommand(args []string) bool {
+	return len(args) >= 2 && (args[1] == "daemon" || args[1] == "review")
 }
 
 // addHomeFlags registers --home and --index for a command that names its
