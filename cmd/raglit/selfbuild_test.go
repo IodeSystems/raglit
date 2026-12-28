@@ -192,7 +192,7 @@ func TestTreeFingerprintChangesWithContentNotMtime(t *testing.T) {
 		dir := t.TempDir()
 		run := func(args ...string) {
 			t.Helper()
-			cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=test@example.invalid", "-c", "user.name=test"}, args...)...)
+			cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=test@example.com", "-c", "user.name=test"}, args...)...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("git %v: %v\n%s", args, err, out)
 			}
