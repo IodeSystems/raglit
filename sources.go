@@ -150,22 +150,47 @@ func PlanSources(cfg Config, baseDir string) (map[string][]string, error) {
 
 // candidateFiles lists the files under rootDir before include/ignore filtering:
 // git-tracked + untracked-not-ignored when it's a git work tree (so .gitignore is
-// honored by git itself), else a plain walk that prunes dot-dirs.
+// honored by git itself), else a plain walk that prunes dot-dirs. With -t,
+// skip-worktree entries (S) — the files a sparse checkout left off disk — are
+// dropped at parse time, before include/ignore filtering sees them.
 func candidateFiles(rootDir string, useGitignore bool) ([]string, error) {
 	if useGitignore && isGitWorkTree(rootDir) {
-		out, err := exec.Command("git", "-C", rootDir, "ls-files", "--cached", "--others", "--exclude-standard", "-z").Output()
+		out, err := exec.Command("git", "-C", rootDir, "ls-files", "-t", "--cached", "--others", "--exclude-standard", "-z").Output()
 		if err == nil {
 			var files []string
-			for _, rel := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
-				if rel != "" {
-					files = append(files, filepath.Join(rootDir, rel))
-				}
+			for _, rel := range parseLsFilesT(string(out)) {
+				files = append(files, filepath.Join(rootDir, rel))
 			}
 			return files, nil
 		}
 		// git failed — fall back to a walk.
 	}
 	return walkFiles(rootDir)
+}
+
+// parseLsFilesT parses `git ls-files -t -z` output into relative paths.
+// Each NUL-terminated entry is exactly two prefix bytes — a status letter
+// and a space — followed by the raw path, so stripping is by byte count,
+// never by whitespace. Only S (skip-worktree) entries are dropped; every
+// other status (H cached, ? untracked, and any letter not exercised here)
+// passes through, because -t does not distinguish, for example, a cached
+// file deleted from the work tree, which callers still drop by stat. A
+// malformed entry without the two-byte prefix is dropped rather than
+// guessed at.
+func parseLsFilesT(out string) []string {
+	var files []string
+	for _, entry := range strings.Split(strings.TrimRight(out, "\x00"), "\x00") {
+		if len(entry) < 2 || entry[1] != ' ' {
+			continue
+		}
+		if entry[0] == 'S' {
+			continue
+		}
+		if rel := entry[2:]; rel != "" {
+			files = append(files, rel)
+		}
+	}
+	return files
 }
 
 func isGitWorkTree(dir string) bool {

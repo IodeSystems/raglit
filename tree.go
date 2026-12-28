@@ -250,10 +250,11 @@ func selectTree(root string, r TreeRules, scopes []string) ([]string, error) {
 }
 
 // gitFiles is git ls-files under root, limited to scopes when set. It returns
-// (nil, err) when git fails, so the caller walks instead.
+// (nil, err) when git fails, so the caller walks instead. With -t,
+// skip-worktree entries (S) are dropped at parse time; see parseLsFilesT.
 func gitFiles(root string, scopes []string) ([]string, error) {
 	run := func(specs []string) ([]string, error) {
-		args := []string{"--literal-pathspecs", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"}
+		args := []string{"--literal-pathspecs", "-C", root, "ls-files", "-t", "--cached", "--others", "--exclude-standard", "-z"}
 		if len(specs) > 0 {
 			args = append(append(args, "--"), specs...)
 		}
@@ -262,10 +263,8 @@ func gitFiles(root string, scopes []string) ([]string, error) {
 			return nil, err
 		}
 		var files []string
-		for _, rel := range strings.Split(strings.TrimRight(string(b), "\x00"), "\x00") {
-			if rel != "" {
-				files = append(files, filepath.Join(root, rel))
-			}
+		for _, rel := range parseLsFilesT(string(b)) {
+			files = append(files, filepath.Join(root, rel))
 		}
 		return files, nil
 	}
