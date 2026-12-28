@@ -17,12 +17,7 @@ func TestPlanSourcesAndIndexTreeExcludeSkipWorktree(t *testing.T) {
 		t.Skip("git not on PATH")
 	}
 	root := t.TempDir()
-	writeFiles(t, root, map[string]string{
-		"control.md":      "control token text",
-		"skip.md":         "skip token text",
-		"skip space.md":   "skip space token text",
-		"untracked.md":    "untracked token text",
-	})
+	writeFiles(t, root, map[string]string{"control.md": "control token text", "skip.md": "skip token text", "skip space.md": "skip space token text", "untracked.md": "untracked token text"})
 	git(t, root, "init", "-q")
 	// Commit the tracked files, leaving untracked.md as an untracked (?).
 	git(t, root, "add", "--", "control.md", "skip.md", "skip space.md")
