@@ -89,7 +89,12 @@ func selfUpdateEnabled() bool {
 	return srcDir != "" &&
 		os.Getenv("RAGLIT_CHILD") == "" &&
 		os.Getenv("RAGLIT_AUTOBUILD_DONE") == "" &&
-		os.Getenv("RAGLIT_NO_AUTOBUILD") != "1"
+		os.Getenv("RAGLIT_NO_AUTOBUILD") != "1" &&
+		// RAGLIT_NO_AUTOSTART marks a probe (the unit's ExecStartPre) that must
+		// only validate flags: it may not rebuild, and may not re-exec into a
+		// build either. The supervised daemon itself never carries it — the
+		// unit puts it on ExecStartPre only, not on ExecStart.
+		os.Getenv("RAGLIT_NO_AUTOSTART") == ""
 }
 
 // rebuildRaglit rebuilds the binary at exe from srcDir, source-stamped so the

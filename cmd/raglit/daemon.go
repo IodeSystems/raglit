@@ -309,7 +309,15 @@ func isLoopback(host string) bool {
 // startDaemonDetached launches `raglit daemon --addr <addr>` as a detached process
 // (own session, output appended to <root>/daemon.log) so the shared daemon
 // outlives the client that started it.
+//
+// RAGLIT_NO_AUTOSTART suppresses the spawn instead: this is an auto-start
+// only — an explicit --restart goes through spawnDaemonDetached directly and
+// is unaffected. findDaemon probes for a live daemon before calling here, so
+// the guard suppresses spawning, not use of a daemon that is already up.
 func startDaemonDetached(addr string) error {
+	if os.Getenv("RAGLIT_NO_AUTOSTART") != "" {
+		return fmt.Errorf("auto-start suppressed: RAGLIT_NO_AUTOSTART is set")
+	}
 	return spawnDaemonDetached("daemon", []string{"--addr", addr})
 }
 

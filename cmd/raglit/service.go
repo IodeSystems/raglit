@@ -114,7 +114,12 @@ func renderUnit(execPath string, daemonArgs, envs []string) string {
 	b.WriteString("[Service]\nType=simple\n")
 	// Prove the flags parse before the daemon is asked to serve with them. Under
 	// Restart=on-failure a bad flag is not one error, it is a crash loop.
-	fmt.Fprintf(&b, "ExecStartPre=%s daemon --check %s\n", quoteUnit(execPath), strings.Join(parts[2:], " "))
+	//
+	// The RAGLIT_NO_AUTOSTART env-prefix applies to this ExecStartPre command
+	// only — systemd does not export it to ExecStart — so the probe cannot
+	// auto-start a daemon or run a self-update build, while the supervised
+	// daemon's own rebuilds stay enabled.
+	fmt.Fprintf(&b, "ExecStartPre=RAGLIT_NO_AUTOSTART=1 %s daemon --check %s\n", quoteUnit(execPath), strings.Join(parts[2:], " "))
 	fmt.Fprintf(&b, "ExecStart=%s\n", strings.Join(parts, " "))
 	// SIGHUP to the main process only: the daemon re-execs itself (reloadOnHUP).
 	b.WriteString("ExecReload=/bin/kill -HUP $MAINPID\n")
