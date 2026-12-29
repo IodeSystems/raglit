@@ -1,6 +1,7 @@
 import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import rehypeHighlight from "rehype-highlight";
 import { useDoc } from "../useDocDetail";
 
 // The document's indexed text, as one run.
@@ -32,6 +33,7 @@ export function Transcript() {
         <div className="prose markdown">
           <Markdown
             remarkPlugins={[remarkGfm]}
+            rehypePlugins={[rehypeHighlight]}
             components={{
               a: ({ href, children }) => (
                 <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>

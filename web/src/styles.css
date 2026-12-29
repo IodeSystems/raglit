@@ -21,6 +21,13 @@
     --link:#1d4ed8; --mark-bg:#fde68a; --mark-fg:#1a1d21;
     /* code / commands / raw text: always a distinct, readable pair */
     --code-bg:#eef1f5; --code-fg:#1a1d21; --code-line:#d9dee6;
+    /* Syntax-highlight token colours (rehype-highlight / highlight.js).
+       One palette, read on --code-bg: dark tones on the light surface,
+       light tones on the dark one (overridden below). */
+    --hl-keyword:#6d28d9; --hl-string:#067647; --hl-number:#b45309;
+    --hl-comment:#64748b; --hl-builtin:#1d4ed8; --hl-type:#9333ea;
+    --hl-title:#9a3412; --hl-attr:#0e7490; --hl-variable:#334155;
+    --hl-operator:#475569; --hl-regexp:#be123c; --hl-meta:#7c2d12;
     /* type */
     --font-body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
     --font-mono:ui-monospace,SFMono-Regular,Menlo,monospace;
@@ -40,6 +47,10 @@
       --vision:#a78bfa; --text-eng:#22d3ee; --chip:#20242d;
       --link:#7cb2ff; --mark-bg:#4a3d12; --mark-fg:#fff3c4;
       --code-bg:#0b0d11; --code-fg:#dfe3e8; --code-line:#2c323c;
+      --hl-keyword:#c4b5fd; --hl-string:#86efac; --hl-number:#fbbf24;
+      --hl-comment:#94a3b8; --hl-builtin:#93c5fd; --hl-type:#d8b4fe;
+      --hl-title:#fdba74; --hl-attr:#67e8f9; --hl-variable:#e2e8f0;
+      --hl-operator:#cbd5e1; --hl-regexp:#fda4af; --hl-meta:#fdba74;
     }
   }
   :root.dark {
@@ -48,6 +59,10 @@
     --vision:#a78bfa; --text-eng:#22d3ee; --chip:#20242d;
     --link:#7cb2ff; --mark-bg:#4a3d12; --mark-fg:#fff3c4;
     --code-bg:#0b0d11; --code-fg:#dfe3e8; --code-line:#2c323c;
+    --hl-keyword:#c4b5fd; --hl-string:#86efac; --hl-number:#fbbf24;
+    --hl-comment:#94a3b8; --hl-builtin:#93c5fd; --hl-type:#d8b4fe;
+    --hl-title:#fdba74; --hl-attr:#67e8f9; --hl-variable:#e2e8f0;
+    --hl-operator:#cbd5e1; --hl-regexp:#fda4af; --hl-meta:#fdba74;
   }
   @media (max-width:720px) { :root { --gutter:var(--sp-4); } }
   * { box-sizing:border-box; }
@@ -65,6 +80,39 @@
     background:var(--code-bg); color:var(--code-fg); border:1px solid var(--code-line);
     border-radius:var(--radius); padding:var(--sp-3); margin:0; max-width:100%; overflow-x:auto; }
   pre code { background:none; border:0; padding:0; font-size:inherit; }
+  /* Highlighted fenced blocks (rehype-highlight in Transcript): token spans
+     only. The `pre` above still owns the background, border and monospace
+     font, so an unhighlighted block keeps the same distinct code surface. */
+  .prose.markdown pre code.hljs { color:var(--code-fg); background:none; }
+  .prose.markdown pre code.hljs .hljs-comment,
+  .prose.markdown pre code.hljs .hljs-quote { color:var(--hl-comment); font-style:italic; }
+  .prose.markdown pre code.hljs .hljs-keyword,
+  .prose.markdown pre code.hljs .hljs-selector-tag,
+  .prose.markdown pre code.hljs .hljs-type,
+  .prose.markdown pre code.hljs .hljs-built_in { color:var(--hl-builtin); }
+  .prose.markdown pre code.hljs .hljs-keyword { color:var(--hl-keyword); }
+  .prose.markdown pre code.hljs .hljs-string,
+  .prose.markdown pre code.hljs .hljs-regexp { color:var(--hl-string); }
+  .prose.markdown pre code.hljs .hljs-regexp { color:var(--hl-regexp); }
+  .prose.markdown pre code.hljs .hljs-number,
+  .prose.markdown pre code.hljs .hljs-literal { color:var(--hl-number); }
+  .prose.markdown pre code.hljs .hljs-title,
+  .prose.markdown pre code.hljs .hljs-title.function_,
+  .prose.markdown pre code.hljs .hljs-section { color:var(--hl-title); }
+  .prose.markdown pre code.hljs .hljs-type,
+  .prose.markdown pre code.hljs .hljs-class .hljs-title { color:var(--hl-type); }
+  .prose.markdown pre code.hljs .hljs-attr,
+  .prose.markdown pre code.hljs .hljs-attribute,
+  .prose.markdown pre code.hljs .hljs-name { color:var(--hl-attr); }
+  .prose.markdown pre code.hljs .hljs-variable,
+  .prose.markdown pre code.hljs .hljs-template-variable,
+  .prose.markdown pre code.hljs .hljs-params { color:var(--hl-variable); }
+  .prose.markdown pre code.hljs .hljs-operator,
+  .prose.markdown pre code.hljs .hljs-punctuation,
+  .prose.markdown pre code.hljs .hljs-symbol { color:var(--hl-operator); }
+  .prose.markdown pre code.hljs .hljs-meta { color:var(--hl-meta); }
+  .prose.markdown pre code.hljs .hljs-addition { color:var(--hl-string); }
+  .prose.markdown pre code.hljs .hljs-deletion { color:var(--hl-regexp); }
 
   /* Prose: transcripts, page text, message bodies. Body font, wrapped, held to a
      readable measure. Monospace is for code, ids and commands only (F9). */
