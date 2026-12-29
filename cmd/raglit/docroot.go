@@ -74,6 +74,15 @@ func indexView(st *raglit.Store) (docView, error) {
 	return v, nil
 }
 
+// storageRel is Store.StorageRel for a DocumentPaths entry. Uploads are
+// queued and ingested as file:// URLs (UploadURL), not absolute paths, and
+// StorageRel rejects non-absolute paths, so the prefix is stripped first —
+// as StoragePath and inOwnStorage already do. Without this an upload-only
+// index looks like it has no storage documents at all.
+func storageRel(st *raglit.Store, p string) (string, bool) {
+	return st.StorageRel(strings.TrimPrefix(p, "file://"))
+}
+
 // storageRoot is the index storage home when the index holds a document in
 // raglit's own storage (attachments, uploads), and "" otherwise.
 //
@@ -95,8 +104,8 @@ func storageRoot(st *raglit.Store) (string, error) {
 	var first string
 	var firstRel string
 	for _, p := range paths {
-		if rel, ok := st.StorageRel(p); ok {
-			first, firstRel = p, rel
+		if rel, ok := storageRel(st, p); ok {
+			first, firstRel = strings.TrimPrefix(p, "file://"), rel
 			break
 		}
 	}

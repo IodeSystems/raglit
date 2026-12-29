@@ -133,13 +133,15 @@ func newStorageAttestService(reg *raglit.Registry, name string, st *raglit.Store
 			}
 			var out []string
 			for _, p := range paths {
-				if _, ok := st.StorageRel(p); !ok {
+				if _, ok := storageRel(st, p); !ok {
 					continue
 				}
 				if actual, ok := st.StoragePath(p); ok {
 					out = append(out, actual)
 				} else {
-					out = append(out, p)
+					// storageRel accepted the entry, so its absolute form
+					// is the asset — never hand the Service a file:// URL.
+					out = append(out, strings.TrimPrefix(p, "file://"))
 				}
 			}
 			return out, nil

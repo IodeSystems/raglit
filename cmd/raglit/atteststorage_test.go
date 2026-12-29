@@ -179,3 +179,69 @@ func TestCorpusDocumentsUnchangedWithStorageWorkbench(t *testing.T) {
 		t.Fatalf("doc-detail corpus = %+v", det)
 	}
 }
+
+// An upload-only index: the sole document was ingested under its file://
+// identity (UploadURL), as the upload API does. On code that gated on
+// StorageRel without stripping file://, storageRoot found no storage
+// document (no mount at all) and Candidates dropped the upload.
+func TestStorageUploadDocOpensInWorkbench(t *testing.T) {
+	reg, err := raglit.OpenScopedRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := reg.Get("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, err := st.SaveUpload("notes/uploaded.md", []byte("the uploaded narwhal memorandum\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Ingest(context.Background(), raglit.Document{
+		Path: raglit.UploadURL(up), Title: "uploaded.md",
+		Fragments: []raglit.Fragment{{Text: "the uploaded narwhal memorandum"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rd, _, err := readingFor(up)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := attest.WriteReading(up, rd); err != nil {
+		t.Fatal(err)
+	}
+	uploadAsset, ok := st.StorageRel(up)
+	if !ok || !strings.HasPrefix(uploadAsset, "uploads/") {
+		t.Fatalf("upload StorageRel = %q, %v; want uploads/...", uploadAsset, ok)
+	}
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	lf := addLLMFlags(fs)
+	_ = fs.Parse(nil)
+	lf.resolve(raglit.Home(t.TempDir()))
+	h, err := buildGatHandler(reg, lf, raglit.Home(t.TempDir()), 8, nil, raglit.GCPolicy{}, nil, ingestFragParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(func() { srv.Close(); reg.Close() })
+
+	if code, b := getStatus(t, srv.URL+"/attest/default/storage"); code != http.StatusOK || !strings.Contains(strings.ToLower(b), "<!doctype html") {
+		t.Fatalf("upload-only storage workbench UI: %d %s", code, clip(b, 200))
+	}
+	if got := attestAssets(t, srv.URL+"/api/attest/default/storage/assets"); len(got) != 1 || got[0] != filepath.ToSlash(uploadAsset) {
+		t.Fatalf("upload storage assets = %v, want [%q]", got, uploadAsset)
+	}
+	code, b := getStatus(t, srv.URL+"/api/attest/default/storage/state?asset="+url.QueryEscape(filepath.ToSlash(uploadAsset)))
+	if code != http.StatusOK || !strings.Contains(b, "narwhal") {
+		t.Fatalf("upload storage state: %d %s", code, clip(b, 300))
+	}
+	code, b = getStatus(t, srv.URL+"/api/attest/default/storage/source?asset="+url.QueryEscape(filepath.ToSlash(uploadAsset)))
+	if code != http.StatusOK || !strings.Contains(b, "narwhal") {
+		t.Fatalf("upload storage source: %d %s", code, clip(b, 200))
+	}
+	// No corpus root exists for an upload-only index, so the corpus mount
+	// must not serve the upload.
+	if code, _ := getStatus(t, srv.URL+"/api/attest/default/state?asset="+url.QueryEscape(filepath.ToSlash(uploadAsset))); code == http.StatusOK {
+		t.Fatal("upload opened through corpus mount")
+	}
+}
