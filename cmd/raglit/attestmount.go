@@ -52,23 +52,43 @@ func mountAttest(router chi.Router, api huma.API, reg *raglit.Registry) error {
 		if err != nil {
 			return fmt.Errorf("attest mount %s: %w", name, err)
 		}
-		if root == "" {
+		sroot, err := storageRoot(st)
+		if err != nil {
+			return fmt.Errorf("attest mount %s: %w", name, err)
+		}
+		if root == "" && sroot == "" {
 			// An empty index has no tree to bound a review to. Skipped rather
 			// than rooted at "/" — a root nobody chose is the one that lets a
 			// path bug reach the whole filesystem.
 			continue
 		}
-		svc := newAttestService(reg, name, st, root)
 		prefix := "/api/attest/" + name
-		if err := svc.Register(api, prefix); err != nil {
-			return fmt.Errorf("attest mount %s: %w", name, err)
+		if root != "" {
+			svc := newAttestService(reg, name, st, root)
+			if err := svc.Register(api, prefix); err != nil {
+				return fmt.Errorf("attest mount %s: %w", name, err)
+			}
+			// The UI is a plain handler and takes its bases as arguments, so the
+			// index lives in the PATH rather than in a query parameter. Every fetch
+			// the page makes is relative to the base it was handed, which is what
+			// lets one embedded page serve every index unchanged.
+			router.Method(http.MethodGet, "/attest/"+name, svc.UI(prefix, prefix+"/source"))
+			router.Method(http.MethodGet, prefix+"/source", svc.AssetBytes())
 		}
-		// The UI is a plain handler and takes its bases as arguments, so the
-		// index lives in the PATH rather than in a query parameter. Every fetch
-		// the page makes is relative to the base it was handed, which is what
-		// lets one embedded page serve every index unchanged.
-		router.Method(http.MethodGet, "/attest/"+name, svc.UI(prefix, prefix+"/source"))
-		router.Method(http.MethodGet, prefix+"/source", svc.AssetBytes())
+		if sroot != "" {
+			// Second, per-index Service rooted at the index storage home.
+			// Storage documents (attachments, uploads) live there, not under
+			// the corpus root, so the corpus Service's Root boundary stays
+			// exactly as it was and storage assets are addressed relative to
+			// the home under a distinct prefix.
+			svc := newStorageAttestService(reg, name, st, sroot)
+			sprefix := prefix + "/storage"
+			if err := svc.Register(api, sprefix); err != nil {
+				return fmt.Errorf("attest mount %s storage: %w", name, err)
+			}
+			router.Method(http.MethodGet, "/attest/"+name+"/storage", svc.UI(sprefix, sprefix+"/source"))
+			router.Method(http.MethodGet, sprefix+"/source", svc.AssetBytes())
+		}
 		mounted[name] = true
 	}
 	// Indexes that appear after start — a layer registered, an upload into a
@@ -78,6 +98,7 @@ func mountAttest(router chi.Router, api huma.API, reg *raglit.Registry) error {
 	lazy := &lazyAttest{reg: reg, mounts: map[string]*lazyMount{}}
 	router.Handle("/api/attest/{index}/*", lazy)
 	router.Method(http.MethodGet, "/attest/{index}", lazy)
+	router.Method(http.MethodGet, "/attest/{index}/storage", lazy)
 	return nil
 }
 
@@ -95,6 +116,37 @@ func newAttestService(reg *raglit.Registry, name string, st *raglit.Store, root 
 	}
 }
 
+// newStorageAttestService is one index's review service for storage documents,
+// rooted at the index storage home (storageRoot). It is a second Service, not
+// a wider corpus one: Root is the security boundary, and the home is an
+// unrelated tree from the corpus root. Candidates are only this index's
+// storage-origin documents, re-rooted through StoragePath so a copied home
+// still resolves. OnWrite is left unset: projecting a storage verdict onto
+// the index's @-spelled row is a separate concern from opening the document.
+func newStorageAttestService(reg *raglit.Registry, name string, st *raglit.Store, root string) *service.Service {
+	return &service.Service{
+		Root: root, Ident: indexIdentity(reg, name), Ev: multiEvidence{root: root},
+		Candidates: func(context.Context) ([]string, error) {
+			paths, err := st.DocumentPaths()
+			if err != nil {
+				return nil, err
+			}
+			var out []string
+			for _, p := range paths {
+				if _, ok := st.StorageRel(p); !ok {
+					continue
+				}
+				if actual, ok := st.StoragePath(p); ok {
+					out = append(out, actual)
+				} else {
+					out = append(out, p)
+				}
+			}
+			return out, nil
+		},
+	}
+}
+
 // lazyAttest mounts the review surface for an index on first use, on its own
 // router. Those operations are absent from /openapi.json — the document is
 // built once, at start — but they are the same handlers at the same paths.
@@ -105,8 +157,10 @@ type lazyAttest struct {
 }
 
 type lazyMount struct {
-	root string
-	h    http.Handler
+	// key is corpus root + "\x00" + storage root; a mount is rebuilt when
+	// either widens, so new documents are not hidden behind a stale root.
+	key string
+	h   http.Handler
 }
 
 func (l *lazyAttest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -119,27 +173,46 @@ func (l *lazyAttest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root, err := indexRoot(st)
-	if err != nil || root == "" {
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
+	sroot, err := storageRoot(st)
+	if err != nil || (root == "" && sroot == "") {
+		http.NotFound(w, r)
+		return
+	}
+	key := root + "\x00" + sroot
 	l.mu.Lock()
 	m := l.mounts[name]
 	// The root widens as documents arrive; a mount bounded by the old one
 	// would hide the new documents, so it is rebuilt.
-	if m == nil || m.root != root {
+	if m == nil || m.key != key {
 		sub := chi.NewRouter()
 		api := humachi.New(sub, huma.DefaultConfig("raglit attest "+name, version))
-		svc := newAttestService(l.reg, name, st, root)
 		prefix := "/api/attest/" + name
-		if err := svc.Register(api, prefix); err != nil {
-			l.mu.Unlock()
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		if root != "" {
+			svc := newAttestService(l.reg, name, st, root)
+			if err := svc.Register(api, prefix); err != nil {
+				l.mu.Unlock()
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			sub.Method(http.MethodGet, "/attest/"+name, svc.UI(prefix, prefix+"/source"))
+			sub.Method(http.MethodGet, prefix+"/source", svc.AssetBytes())
 		}
-		sub.Method(http.MethodGet, "/attest/"+name, svc.UI(prefix, prefix+"/source"))
-		sub.Method(http.MethodGet, prefix+"/source", svc.AssetBytes())
-		m = &lazyMount{root: root, h: sub}
+		if sroot != "" {
+			svc := newStorageAttestService(l.reg, name, st, sroot)
+			sprefix := prefix + "/storage"
+			if err := svc.Register(api, sprefix); err != nil {
+				l.mu.Unlock()
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			sub.Method(http.MethodGet, "/attest/"+name+"/storage", svc.UI(sprefix, sprefix+"/source"))
+			sub.Method(http.MethodGet, sprefix+"/source", svc.AssetBytes())
+		}
+		m = &lazyMount{key: key, h: sub}
 		l.mounts[name] = m
 	}
 	l.mu.Unlock()

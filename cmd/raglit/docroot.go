@@ -74,6 +74,45 @@ func indexView(st *raglit.Store) (docView, error) {
 	return v, nil
 }
 
+// storageRoot is the index storage home when the index holds a document in
+// raglit's own storage (attachments, uploads), and "" otherwise.
+//
+// It is the root of the second, per-index attest Service: storage documents
+// live under the home, not under the corpus root, so one Service bounded by
+// the corpus root can never reach them. Deriving it from PagesRoot — the
+// home's pages directory, absolute and current — rather than from a document
+// row keeps it right for a home that has been copied, whose rows still name
+// the old home. The fallback walks up from a storage document's recorded
+// path by its StorageRel depth, for a store whose parent holds the home.
+//
+// Gated on a storage document being present: an index with only corpus
+// documents gets no second mount, so its workbench is exactly as before.
+func storageRoot(st *raglit.Store) (string, error) {
+	paths, err := st.DocumentPaths()
+	if err != nil {
+		return "", err
+	}
+	var first string
+	var firstRel string
+	for _, p := range paths {
+		if rel, ok := st.StorageRel(p); ok {
+			first, firstRel = p, rel
+			break
+		}
+	}
+	if first == "" {
+		return "", nil
+	}
+	if pr := st.PagesRoot(); pr != "" {
+		return filepath.Dir(pr), nil
+	}
+	home := first
+	for range strings.Split(firstRel, string(filepath.Separator)) {
+		home = filepath.Dir(home)
+	}
+	return home, nil
+}
+
 // indexRoot is the deepest directory containing every corpus document in an
 // index — see indexView.
 //
