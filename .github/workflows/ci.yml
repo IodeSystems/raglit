@@ -28,7 +28,7 @@ jobs:
       - name: Extractors
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq poppler-utils pandoc antiword catdoc imagemagick tesseract-ocr tesseract-ocr-eng
+          sudo apt-get install -yq poppler-utils pandoc antiword catdoc imagemagick tesseract-ocr tesseract-ocr-eng chromium libnss3-tools
 
       - name: Vet and test
         env:

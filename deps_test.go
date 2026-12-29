@@ -89,6 +89,119 @@ func TestReleaseWorkflowRunsVetAndTestGOWORKOff(t *testing.T) {
 	}
 }
 
+// TestCIWorkflowTestJobInstallsChromiumAndLibnss3Tools guards the F77
+// browser proof's CI host: the test job must install chromium and
+// libnss3-tools (certutil) before running go test, or the proof skips on
+// the runner instead of executing. Like
+// TestReleaseWorkflowRunsVetAndTestGOWORKOff, the workflow is asserted
+// structurally (line scan) because the repo carries no YAML dependency;
+// the test job is located first so a package in another job does not count.
+func TestCIWorkflowTestJobInstallsChromiumAndLibnss3Tools(t *testing.T) {
+	data, err := os.ReadFile(".github/workflows/ci.yml")
+	if err != nil {
+		t.Fatalf("read ci workflow: %v", err)
+	}
+	lines := strings.Split(string(data), "\n")
+
+	indentOf := func(ln string) int {
+		return len(ln) - len(strings.TrimLeft(ln, " "))
+	}
+
+	// Locate the test job: a two-space "test:" entry under jobs:, up to the
+	// next two-space job entry.
+	jobStart, jobEnd := -1, len(lines)
+	for i, ln := range lines {
+		if indentOf(ln) != 2 || strings.TrimLeft(ln, " ") != "test:" {
+			continue
+		}
+		jobStart = i
+		for j := i + 1; j < len(lines); j++ {
+			if indentOf(lines[j]) == 2 && strings.HasSuffix(strings.TrimSpace(lines[j]), ":") {
+				jobEnd = j
+				break
+			}
+		}
+		break
+	}
+	if jobStart < 0 {
+		t.Fatal(`ci.yml has no "test:" job`)
+	}
+
+	// Collect each step in the test job, with its block (lines more
+	// indented than the "- name:" line).
+	type step struct {
+		start int
+		name  string
+		block []string
+	}
+	var steps []step
+	for i := jobStart + 1; i < jobEnd; i++ {
+		trimmed := strings.TrimLeft(lines[i], " ")
+		if !strings.HasPrefix(trimmed, "- name:") {
+			continue
+		}
+		stepIndent := indentOf(lines[i])
+		var block []string
+		for j := i + 1; j < jobEnd; j++ {
+			if strings.TrimSpace(lines[j]) == "" {
+				continue
+			}
+			if indentOf(lines[j]) <= stepIndent {
+				break
+			}
+			block = append(block, lines[j])
+		}
+		steps = append(steps, step{start: i, name: strings.TrimSpace(strings.TrimPrefix(trimmed, "- name:")), block: block})
+	}
+
+	var installStep, testStep *step
+	for idx := range steps {
+		if steps[idx].name == "Extractors" {
+			installStep = &steps[idx]
+		}
+		if testStep == nil {
+			for _, ln := range steps[idx].block {
+				if strings.Contains(ln, "go test") {
+					testStep = &steps[idx]
+					break
+				}
+			}
+		}
+	}
+	if installStep == nil {
+		t.Fatal(`ci.yml test job has no "Extractors" install step`)
+	}
+	if testStep == nil {
+		t.Fatal(`ci.yml test job has no step running "go test"`)
+	}
+	if installStep.start > testStep.start {
+		t.Errorf("test job install step (line %d) runs after the go test step (line %d)", installStep.start+1, testStep.start+1)
+	}
+
+	var installLines []string
+	for _, ln := range installStep.block {
+		if strings.Contains(ln, "apt-get install") {
+			installLines = append(installLines, ln)
+		}
+	}
+	if len(installLines) == 0 {
+		t.Fatalf(`"Extractors" step has no "apt-get install" line (block: %v)`, installStep.block)
+	}
+	for _, pkg := range []string{"chromium", "libnss3-tools"} {
+		found := false
+		for _, ln := range installLines {
+			for _, field := range strings.Fields(ln) {
+				if field == pkg {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Errorf(`"Extractors" install step lacks %q as a whole word (install lines: %v)`, pkg, installLines)
+		}
+	}
+}
+
 func TestRootDepsHaveNoServerStack(t *testing.T) {
 	goBin, err := exec.LookPath("go")
 	if err != nil {
