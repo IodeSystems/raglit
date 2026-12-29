@@ -17,3 +17,14 @@ grep -q 'map\[string\]session' cmd/raglit/authsession.go
 grep -q 'l.store.start(w, idt.Issuer+"#"+idt.Subject)' cmd/raglit/authweb.go
 echo F40-UNDERDELIVERED-AND-DOC-PRESENT
 ```
+
+The reopening refusal was `TestBusy_RemoveWhileWritersCommit` exceeding the 2m per-test budget under landing load without declaring itself long. It now declares itself directly in its body (`testlong.Declare` with literal reason/unit, `Total(2)`, `Step(1)` per store subtest), so the runner sees the `aw4-long-test` and `aw4-progress` markers and the test still passes.
+
+```sh inputs=busy_test.go,internal/testlong/testlong.go
+set -e
+go test . -run '^TestBusy_RemoveWhileWritersCommit$' -v -count=1 -timeout 300s 2>&1 | tee /tmp/busy_long.log
+grep -q 'aw4-long-test {"reason":"200 removals per store while two writers commit continuously","unit":"stores"}' /tmp/busy_long.log
+grep -q 'aw4-progress {"n":2,"total":2,"unit":"stores"}' /tmp/busy_long.log
+grep -q '^--- PASS: TestBusy_RemoveWhileWritersCommit ' /tmp/busy_long.log
+echo BUSY-TEST-DECLARED-LONG-AND-PASSES
+```

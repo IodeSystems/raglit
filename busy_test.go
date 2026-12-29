@@ -8,12 +8,20 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/iodesystems/raglit/internal/testlong"
 )
 
 // Removing a document while ingest workers write must not fail with
 // SQLITE_BUSY. The workers here commit read-then-write transactions the way
 // commitDoc does; the removals run against them.
 func TestBusy_RemoveWhileWritersCommit(t *testing.T) {
+	// 200 removals per store (branch and plain), each ingesting first,
+	// while two writers per store commit continuously: slow under
+	// parallel landing load even though it is fast idle.
+	p := testlong.Declare(t, "200 removals per store while two writers commit continuously", "stores")
+	p.Total(2)
+
 	root := t.TempDir()
 	reg, err := OpenScopedRegistry(root)
 	if err != nil {
@@ -33,6 +41,7 @@ func TestBusy_RemoveWhileWritersCommit(t *testing.T) {
 
 	for name, s := range map[string]*Store{"branch": feat, "plain": plain} {
 		t.Run(name, func(t *testing.T) {
+			defer p.Step(1)
 			ctx := context.Background()
 			var stop atomic.Bool
 			var wg sync.WaitGroup
