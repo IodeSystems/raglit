@@ -1,40 +1,78 @@
 # Test plan: st_1m7wxkj0vf2623b3jfsnhe
 
-Probe the tooling the later blocks actually consume: an executable Chrome and a resolvable certutil (system or locally extracted under /tmp/nss-tools). sudo/apt availability is reported as information only and is never gated on, since the later blocks use /usr/bin/google-chrome and a locally extracted certutil with no sudo. If certutil is not already resolvable, extract libnss3-tools locally (download only, no install, no sudo) exactly as blocks 4-5 do, so the probe does not depend on a prior block having run. Final gate fails if /usr/bin/google-chrome is not executable or certutil is not resolvable after prepending /tmp/nss-tools/root/usr/bin to PATH.
+Probe-only gate on a provisioned host. Provisioning happens before this
+plan runs — the CI test job installs chromium and libnss3-tools before
+`go test`, and the hand-off host is provisioned by hand the same way.
+No block here installs, downloads, or extracts anything, and no block
+probes for privileges. Every block that needs Chrome or certutil probes
+the system PATH as it stands, reports a named `SKIP:` for the missing
+capability, and fails if either is absent: a missing Chrome cannot be
+masked by a present certutil, or the reverse. Any suite-owned profile
+home is derived from `$HOME` and nothing else.
 
 ```sh
 set -u
-echo "== identity =="; id
-echo "== os =="; uname -srm; head -3 /etc/os-release 2>/dev/null || true
-echo "== binaries =="; for b in sudo apt-get dpkg google-chrome chromium chromium-browser certutil; do printf '%s: ' "$b"; command -v "$b" || echo MISSING; done
-ls /usr/bin/*chrom* /usr/local/bin/*chrom* 2>/dev/null || echo "no chrome binaries in /usr/bin or /usr/local/bin"
-if sudo -n true 2>/dev/null; then echo "sudo -n OK"; else echo "sudo -n UNAVAILABLE"; fi
-if PATH="/tmp/nss-tools/root/usr/bin:$PATH" command -v certutil >/dev/null 2>&1; then
-  echo "certutil already resolvable (system or locally extracted)"
+missing=0
+if command -v google-chrome >/dev/null 2>&1 && test -x "$(command -v google-chrome)"; then
+  echo "google-chrome: $(command -v google-chrome)"
+  google-chrome --version
 else
-  echo "certutil not resolvable; extracting libnss3-tools locally (no install, no sudo)"
-  mkdir -p /tmp/nss-tools
-  (cd /tmp/nss-tools && apt-get download libnss3-tools && dpkg-deb -x libnss3-tools_*.deb root)
+  echo "SKIP: google-chrome not executable on provisioned host (provision google-chrome before running this plan)"
+  missing=1
 fi
-# Final gate: the locally available tooling the later blocks use, no sudo.
-test -x /usr/bin/google-chrome && PATH="/tmp/nss-tools/root/usr/bin:$PATH" command -v certutil
+if command -v certutil >/dev/null 2>&1 && test -x "$(command -v certutil)"; then
+  echo "certutil: $(command -v certutil)"
+  certutil -h 2>&1 | head -5
+else
+  echo "SKIP: certutil not found on PATH on provisioned host (provision libnss3-tools before running this plan)"
+  missing=1
+fi
+test "$missing" -eq 0
 ```
 
-Determine why TestBrowserPlaysAudioOverTLSSidecar skipped for a missing Chrome binary when /usr/bin/google-chrome exists: check PATH, executability, and --version. Final gate fails if /usr/bin/google-chrome is not executable.
+Determine why TestBrowserPlaysAudioOverTLSSidecar skipped for a missing
+Chrome binary when a Chrome binary exists: check PATH, executability,
+and --version. Final gate ANDs the Chrome and certutil probes, so a
+missing capability is reported by name and fails the gate.
 
 ```sh
 set -u
 echo "PATH=$PATH"
-ls -l /usr/bin/google-chrome /usr/bin/google-chrome-stable
-/usr/bin/google-chrome --version 2>&1 | head -2
-command -v google-chrome
-test -x /usr/bin/google-chrome
+echo "CHROME_BIN=${CHROME_BIN:-<unset>}"
+missing=0
+if command -v google-chrome >/dev/null 2>&1 && test -x "$(command -v google-chrome)"; then
+  ls -l "$(command -v google-chrome)"
+  google-chrome --version 2>&1 | head -2
+else
+  echo "SKIP: google-chrome not executable on provisioned host"
+  missing=1
+fi
+if command -v certutil >/dev/null 2>&1 && test -x "$(command -v certutil)"; then
+  echo "certutil: $(command -v certutil)"
+else
+  echo "SKIP: certutil not found on PATH on provisioned host"
+  missing=1
+fi
+test "$missing" -eq 0
 ```
 
-Run the browser test directly with go test (same PATH/CHROME_BIN as the probe) and print its skip reason. Final gate fails if the log contains no SKIP/FAIL/PASS verdict.
+Run the browser test directly with go test on the provisioned PATH and
+print its verdict. The probe gate runs first, so an unprovisioned host
+fails with a named SKIP instead of recording a pass. Final gate fails
+if the log contains no SKIP/FAIL/PASS verdict.
 
 ```sh
 set -uo pipefail
+missing=0
+if ! command -v google-chrome >/dev/null 2>&1 || ! test -x "$(command -v google-chrome)"; then
+  echo "SKIP: google-chrome not executable on provisioned host"
+  missing=1
+fi
+if ! command -v certutil >/dev/null 2>&1 || ! test -x "$(command -v certutil)"; then
+  echo "SKIP: certutil not found on PATH on provisioned host"
+  missing=1
+fi
+test "$missing" -eq 0
 echo "PATH=$PATH"
 echo "CHROME_BIN=${CHROME_BIN:-<unset>}"
 go test -count=1 -v -run '^TestBrowserPlaysAudioOverTLSSidecar$' ./attest/service/ > /tmp/browser_probe.log 2>&1 || true
@@ -42,49 +80,99 @@ cat /tmp/browser_probe.log
 grep -q -E 'certutil not found|no Chrome/Chromium|--- (SKIP|FAIL|PASS)' /tmp/browser_probe.log
 ```
 
-Download (no install, no root) the libnss3-tools package containing certutil so it can be extracted locally and put on PATH only for a test run. Final gate fails if the .deb is absent.
-
-```sh
-set -uo pipefail
-mkdir -p /tmp/nss-tools
-cd /tmp/nss-tools
-apt-get download libnss3-tools 2>&1 | tail -5
-ls -l libnss3-tools_*.deb
-dpkg-deb --info libnss3-tools_*.deb | head -20
-```
-
-Extract libnss3-tools locally (no install) and verify certutil runs from the extracted tree with system libraries. Final gate fails if the extracted binary is absent.
+Verify the system certutil only. The host is provisioned with
+libnss3-tools before this plan runs; this block consumes that
+provisioning and never obtains certutil any other way. Final gate fails
+if certutil is not an executable on the system PATH.
 
 ```sh
 set -u
-cd /tmp/nss-tools
-dpkg-deb -x libnss3-tools_*.deb root
-ls -l root/usr/bin/certutil
-ldd root/usr/bin/certutil
-PATH="/tmp/nss-tools/root/usr/bin:$PATH" certutil -h 2>&1 | head -5
-test -x root/usr/bin/certutil
+if command -v certutil >/dev/null 2>&1 && test -x "$(command -v certutil)"; then
+  echo "certutil: $(command -v certutil)"
+  certutil -h 2>&1 | head -5
+else
+  echo "SKIP: certutil not found on PATH on provisioned host (provision libnss3-tools before running this plan)"
+  exit 1
+fi
+test -x "$(command -v certutil)"
 ```
 
-Run TestBrowserPlaysAudioOverTLSSidecar with google-chrome (system) and certutil (locally extracted libnss3-tools, PATH only) to exercise the live CDP playback assertion. Final gate fails unless the test PASSes, not skips.
+Verify the system google-chrome only, on the system PATH. Final gate
+fails if google-chrome is not an executable on the system PATH.
+
+```sh
+set -u
+if command -v google-chrome >/dev/null 2>&1 && test -x "$(command -v google-chrome)"; then
+  echo "google-chrome: $(command -v google-chrome)"
+  google-chrome --version 2>&1 | head -2
+else
+  echo "SKIP: google-chrome not executable on provisioned host (provision google-chrome before running this plan)"
+  exit 1
+fi
+test -x "$(command -v google-chrome)"
+```
+
+Suite-owned profile home, derived from $HOME only. No hardcoded home
+path appears anywhere in this plan: the temporary profile home is
+created under $HOME and removed on exit. Final gate fails if the
+profile home is not under $HOME.
+
+```sh
+set -u
+test -n "${HOME:-}"
+BROWSER_PROFILE_HOME="$(mktemp -d "$HOME/.cache/raglit-browser-profile.XXXXXX")"
+trap 'rm -rf "$BROWSER_PROFILE_HOME"' EXIT
+echo "BROWSER_PROFILE_HOME=$BROWSER_PROFILE_HOME"
+test -d "$BROWSER_PROFILE_HOME"
+case "$BROWSER_PROFILE_HOME" in
+  "$HOME"/*) ;;
+  *) echo "SKIP: suite-owned profile home is not under \$HOME"; exit 1 ;;
+esac
+```
+
+Run TestBrowserPlaysAudioOverTLSSidecar with the system google-chrome
+and the system certutil, on the system PATH, to exercise the live CDP
+playback assertion. Final gate fails unless the test PASSes, not skips.
 
 ```sh
 set -uo pipefail
-export PATH="/tmp/nss-tools/root/usr/bin:$PATH"
-command -v google-chrome certutil
+missing=0
+if ! command -v google-chrome >/dev/null 2>&1 || ! test -x "$(command -v google-chrome)"; then
+  echo "SKIP: google-chrome not executable on provisioned host"
+  missing=1
+fi
+if ! command -v certutil >/dev/null 2>&1 || ! test -x "$(command -v certutil)"; then
+  echo "SKIP: certutil not found on PATH on provisioned host"
+  missing=1
+fi
+test "$missing" -eq 0
 go test -count=1 -v -timeout 120s -run '^TestBrowserPlaysAudioOverTLSSidecar$' ./attest/service/ > /tmp/browser_pass.log 2>&1 || true
 cat /tmp/browser_pass.log
 grep -q '^--- PASS: TestBrowserPlaysAudioOverTLSSidecar' /tmp/browser_pass.log
 ```
 
-Re-run the browser playback test plus the new Linux-only platform test and the TLS trust-boundary test with the edited code, using system Chrome and locally extracted certutil. Final gates fail unless the browser test PASSes and the file is gofmt-clean.
+Re-run the browser playback test plus the Linux-only platform test and
+the TLS trust-boundary test with the edited code, using the system
+google-chrome and system certutil on the system PATH. Final gates fail
+unless all three tests PASS and the file is gofmt-clean.
 
 ```sh inputs=attest/service/browser_tls_test.go
 set -uo pipefail
-export PATH="/tmp/nss-tools/root/usr/bin:$PATH"
-command -v google-chrome certutil
+missing=0
+if ! command -v google-chrome >/dev/null 2>&1 || ! test -x "$(command -v google-chrome)"; then
+  echo "SKIP: google-chrome not executable on provisioned host"
+  missing=1
+fi
+if ! command -v certutil >/dev/null 2>&1 || ! test -x "$(command -v certutil)"; then
+  echo "SKIP: certutil not found on PATH on provisioned host"
+  missing=1
+fi
+test "$missing" -eq 0
 gofmt -l attest/service/browser_tls_test.go
 go test -count=1 -v -timeout 120s -run '^(TestBrowserPlaysAudioOverTLSSidecar|TestBrowserCAImportIsLinuxOnly|TestTLSSidecarTrustBoundary)$' ./attest/service/ > /tmp/browser_pass2.log 2>&1 || true
 cat /tmp/browser_pass2.log
 grep -q '^--- PASS: TestBrowserPlaysAudioOverTLSSidecar' /tmp/browser_pass2.log
+grep -q '^--- PASS: TestBrowserCAImportIsLinuxOnly' /tmp/browser_pass2.log
+grep -q '^--- PASS: TestTLSSidecarTrustBoundary' /tmp/browser_pass2.log
 test -z "$(gofmt -l attest/service/browser_tls_test.go)"
 ```
