@@ -38,6 +38,18 @@ same install. `.github/workflows/ci.yml` runs the pair in that order.
 `TestGuidanceNamesTheCheckForTheTouchedSurface` in `noleak_test.go` pins this
 rule; removing the text fails the build.
 
+## Tracked files at base
+
+When a plan or task verifies the base-state of tracked files — what is
+tracked, what is ignored, or what is present at base — verify it through
+`git ls-files` (for example `git ls-files --cached --others --exclude-standard`),
+never a content grep. Content grep does not see binary files: it misses them
+entirely and answers "does this string appear in text I can read", not "is
+this path tracked". A binary file such as a `.pyc` cache is invisible to it,
+so finding nothing that way does not show that nothing is tracked.
+`TestClaudeMDNamesTheTrackedFileRule` in `noleak_test.go` pins this
+rule; removing the text fails the build.
+
 ## Leaks
 
 This repo is public. Tracked files must not name a real matter, a real person

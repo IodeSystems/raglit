@@ -382,3 +382,48 @@ func TestGuidanceNamesTheCheckForTheTouchedSurface(t *testing.T) {
 		t.Errorf("CLAUDE.md names `npm run %s`, which web/package.json does not declare", m[1])
 	}
 }
+
+// TestClaudeMDNamesTheTrackedFileRule — the guidance must direct base-state
+// verification of tracked files through git ls-files, never a content grep.
+//
+// The gap this pins: a content grep for a string concluded nothing was
+// tracked at base, while tracked binary .pyc caches sat invisible to it —
+// only a `git ls-files` check found them. The rule in CLAUDE.md is the fix;
+// this test is the pin, in the same tracked-file-content pattern as
+// TestGuidanceNamesTheCheckForTheTouchedSurface: if the rule text goes, the
+// build goes.
+func TestClaudeMDNamesTheTrackedFileRule(t *testing.T) {
+	b, err := os.ReadFile("CLAUDE.md")
+	if err != nil {
+		t.Fatalf("reading CLAUDE.md: %v", err)
+	}
+	guidance := string(b)
+
+	// The positive half: the rule names git ls-files (with the form that
+	// covers cached and untracked-but-not-ignored files), forbids a content
+	// grep for this question, and names the reason.
+	for _, want := range []string{
+		"git ls-files",
+		"git ls-files --cached --others --exclude-standard",
+		"never a content grep",
+		"Content grep does not see binary files",
+	} {
+		if !strings.Contains(guidance, want) {
+			t.Errorf("CLAUDE.md no longer names %q — the tracked-file rule is gone", want)
+		}
+	}
+
+	// The absence half: no line may offer a content grep as the way to check
+	// tracked/base state. Any line mentioning a content grep must deny it
+	// (never / does not / misses), not recommend it.
+	for i, line := range strings.Split(guidance, "\n") {
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "content grep") &&
+			!strings.Contains(lower, "never") &&
+			!strings.Contains(lower, "does not") &&
+			!strings.Contains(lower, "misses") {
+			t.Errorf("CLAUDE.md line %d offers a content grep without denying it:\n    %s",
+				i+1, strings.TrimSpace(line))
+		}
+	}
+}
