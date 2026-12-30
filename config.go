@@ -678,6 +678,32 @@ func (c Config) PerKindModelsConfigured() bool {
 	return c.TranscriptionModel != "" || c.DescribeModel != ""
 }
 
+// pickModelForKind routes one zone to the model for its kind: a kind naming
+// text goes to TranscriptionModel, a kind naming a diagram, figure or drawing
+// goes to DescribeModel, and anything else — or a per-kind model that is not
+// set — falls back to VisionModel. With neither per-kind model configured
+// every kind returns VisionModel, so routing is a no-op exactly as before
+// per-kind models existed. The match is a case-insensitive substring, so the
+// corpus kinds ("text-block", "drawing") and their plurals route the same as
+// the bare words; a kind that names neither text nor a diagram/figure/drawing
+// (table, overview, legend, cluster, "", ...) keeps today's single-model
+// behaviour. Diagram/figure/drawing is checked first so a kind naming both
+// (e.g. "text-diagram") is described rather than transcribed.
+func pickModelForKind(cfg Config, kind string) string {
+	k := strings.ToLower(kind)
+	switch {
+	case strings.Contains(k, "diagram") || strings.Contains(k, "figure") || strings.Contains(k, "drawing"):
+		if cfg.DescribeModel != "" {
+			return cfg.DescribeModel
+		}
+	case strings.Contains(k, "text"):
+		if cfg.TranscriptionModel != "" {
+			return cfg.TranscriptionModel
+		}
+	}
+	return cfg.VisionModel
+}
+
 // Inited reports whether a home has a usable config.
 func Inited(h Home) bool {
 	_, ok, _ := LoadConfig(h)

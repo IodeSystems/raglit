@@ -96,6 +96,13 @@ type RegionReader struct {
 // RegionAbout is what a region is told about itself before it is read.
 type RegionAbout struct {
 	Depth int
+	// Kind is what the PARENT proposed this region is — the kind on the
+	// proposal that created it, set before this region is read. Empty for
+	// the root, which nobody proposed. It is the pre-read kind, not the
+	// kind this region will return: an Ask that routes on kind (per-kind
+	// ingest models) must decide from what was proposed, since the
+	// region's own reading does not exist until it has been read.
+	Kind string
 	// Damage is what DamageOf measured on these pixels — see damageSuffix. The
 	// model is shown a downsample and cannot tell a blurred crop from a small one.
 	Damage []string
@@ -321,7 +328,7 @@ func (rr *RegionReader) readRegion(ctx context.Context, page image.Image, reg *R
 	rr.calls++
 
 	reading, err := rr.Ask(ctx, PageImage{Page: reg.Page, Mime: "image/png", Data: img},
-		RegionAbout{Depth: reg.Depth, Damage: damage, Grid: reg.Grid,
+		RegionAbout{Depth: reg.Depth, Kind: reg.Kind, Damage: damage, Grid: reg.Grid,
 			Doc: rr.Doc, Page: reg.Page, RegionID: regionLabel(reg.ID),
 			TokensPerSqIn: reg.TokensPerSqIn,
 			FitsWhole:     rr.fitsWhole(reg)})

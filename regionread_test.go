@@ -126,6 +126,47 @@ func TestDescentRaisesResolution(t *testing.T) {
 	}
 }
 
+// The Ask seam routes on zone kind, so it must be told the kind the PARENT
+// proposed before the region is read — the region's own returned kind does
+// not exist yet at Ask time, and readRegion fills reg.Kind from it only
+// after the call. The root, which nobody proposed, is told "".
+func TestRegionAboutCarriesTheParentProposedKind(t *testing.T) {
+	t.Parallel()
+	var abouts []RegionAbout
+	ask := func(_ context.Context, _ PageImage, a RegionAbout) (RegionReading, error) {
+		abouts = append(abouts, a)
+		if a.Depth == 0 {
+			return RegionReading{Description: "whole sheet", Kind: "drawing", Regions: []RegionProposal{
+				{X: 0, Y: 0, W: 0.25, H: 0.25, Kind: "text-block"},
+				{X: 0.5, Y: 0.5, W: 0.25, H: 0.25, Kind: "drawing"},
+			}}, nil
+		}
+		// The child's own reading claims a different kind; the About it was
+		// handed must still be the parent's proposal.
+		return RegionReading{Description: "a child", Kind: "overview"}, nil
+	}
+	rr := surveyReader(ask)
+	root, err := rr.Read(context.Background(), speckledPage(800, 1080), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(root.Children) != 2 {
+		t.Fatalf("want two children, got %d", len(root.Children))
+	}
+	if len(abouts) != 3 {
+		t.Fatalf("want 3 Ask calls (root + 2 children), got %d: %+v", len(abouts), abouts)
+	}
+	if abouts[0].Kind != "" {
+		t.Errorf("root was told kind %q, want empty (nobody proposed it)", abouts[0].Kind)
+	}
+	if abouts[1].Kind != "text-block" {
+		t.Errorf("first child was told kind %q, want the parent's proposal %q", abouts[1].Kind, "text-block")
+	}
+	if abouts[2].Kind != "drawing" {
+		t.Errorf("second child was told kind %q, want the parent's proposal %q", abouts[2].Kind, "drawing")
+	}
+}
+
 // The observed hazard: the model proposes, as a sub-region, the region it was
 // just given. Routing is by GEOMETRY, so a full-area proposal at the same
 // rotation is neither a descent nor a transform and is dropped.
