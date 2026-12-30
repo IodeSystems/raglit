@@ -25,10 +25,14 @@ type PageReading struct {
 	// trust this page" while all four are equally "machine".
 	Engine string `json:"engine,omitempty"` // vision | tesseract | paddleocr | text-layer
 	Model  string `json:"model,omitempty"`  // the model id behind the engine, when it has one
-	Note   string `json:"note,omitempty"`
-	By     string `json:"by,omitempty"`
-	At     string `json:"at,omitempty"`
-	Active bool   `json:"active"`
+	// Strategy is the name of the ocr_strategy the read was made under
+	// (indexes.<name>.ocr_strategy, else the project default). Empty when no
+	// strategy is named, and for readings recorded before the column existed.
+	Strategy string `json:"strategy,omitempty"`
+	Note     string `json:"note,omitempty"`
+	By       string `json:"by,omitempty"`
+	At       string `json:"at,omitempty"`
+	Active   bool   `json:"active"`
 }
 
 // AddPageReading appends a reading and makes it the active one.
@@ -115,16 +119,16 @@ func addPageReadingTx(ctx context.Context, tx *sql.Conn, r PageReading, active *
 		}
 	}
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO page_readings(doc, page, seq, text, source, engine, model, note, read_by, read_at, active)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		r.Doc, r.Page, seq, r.Text, r.Source, r.Engine, r.Model, r.Note, r.By, r.At, *active)
+		`INSERT INTO page_readings(doc, page, seq, text, source, engine, model, strategy, note, read_by, read_at, active)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.Doc, r.Page, seq, r.Text, r.Source, r.Engine, r.Model, r.Strategy, r.Note, r.By, r.At, *active)
 	return err
 }
 
 // PageReadings returns every recorded version of one page, oldest first.
 func (s *Store) PageReadings(ctx context.Context, doc string, page int) ([]PageReading, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT doc, page, seq, text, source, engine, model, note, read_by, read_at, active
+		`SELECT doc, page, seq, text, source, engine, model, strategy, note, read_by, read_at, active
 		   FROM page_readings WHERE doc = ? AND page = ? ORDER BY seq`, doc, page)
 	if err != nil {
 		return nil, err
@@ -134,7 +138,7 @@ func (s *Store) PageReadings(ctx context.Context, doc string, page int) ([]PageR
 	for rows.Next() {
 		var r PageReading
 		var active int
-		if err := rows.Scan(&r.Doc, &r.Page, &r.Seq, &r.Text, &r.Source, &r.Engine, &r.Model, &r.Note, &r.By, &r.At, &active); err != nil {
+		if err := rows.Scan(&r.Doc, &r.Page, &r.Seq, &r.Text, &r.Source, &r.Engine, &r.Model, &r.Strategy, &r.Note, &r.By, &r.At, &active); err != nil {
 			return nil, err
 		}
 		r.Active = active == 1
@@ -147,7 +151,7 @@ func (s *Store) PageReadings(ctx context.Context, doc string, page int) ([]PageR
 // the corpus's record of where a machine read was found wanting.
 func (s *Store) SupersededPages(ctx context.Context) ([]PageReading, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT doc, page, seq, text, source, engine, model, note, read_by, read_at, active
+		`SELECT doc, page, seq, text, source, engine, model, strategy, note, read_by, read_at, active
 		   FROM page_readings WHERE active = 0 ORDER BY doc, page, seq`)
 	if err != nil {
 		return nil, err
@@ -157,7 +161,7 @@ func (s *Store) SupersededPages(ctx context.Context) ([]PageReading, error) {
 	for rows.Next() {
 		var r PageReading
 		var active int
-		if err := rows.Scan(&r.Doc, &r.Page, &r.Seq, &r.Text, &r.Source, &r.Engine, &r.Model, &r.Note, &r.By, &r.At, &active); err != nil {
+		if err := rows.Scan(&r.Doc, &r.Page, &r.Seq, &r.Text, &r.Source, &r.Engine, &r.Model, &r.Strategy, &r.Note, &r.By, &r.At, &active); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -204,7 +208,7 @@ func RecordReadingsInto(js Judgements, s *Store) {
 // 201503110045" is itself evidence of how far a sheet can be trusted. A history
 // that shows only the current answer throws away the thing the table exists for.
 func (s *Store) DocReadingHistory(doc string) ([]PageReading, error) {
-	rows, err := s.db.Query(`SELECT doc, page, seq, text, source, engine, model, note, read_by, read_at, active
+	rows, err := s.db.Query(`SELECT doc, page, seq, text, source, engine, model, strategy, note, read_by, read_at, active
 		FROM page_readings WHERE doc = ? ORDER BY page, seq`, doc)
 	if err != nil {
 		return nil, err
@@ -214,7 +218,7 @@ func (s *Store) DocReadingHistory(doc string) ([]PageReading, error) {
 	for rows.Next() {
 		var r PageReading
 		var active int
-		if err := rows.Scan(&r.Doc, &r.Page, &r.Seq, &r.Text, &r.Source, &r.Note, &r.By, &r.At, &active); err != nil {
+		if err := rows.Scan(&r.Doc, &r.Page, &r.Seq, &r.Text, &r.Source, &r.Engine, &r.Model, &r.Strategy, &r.Note, &r.By, &r.At, &active); err != nil {
 			return nil, err
 		}
 		r.Active = active != 0
@@ -229,7 +233,7 @@ func (s *Store) DocReadingHistory(doc string) ([]PageReading, error) {
 // indexed lookup.
 func (s *Store) ActiveReadings(ctx context.Context, doc string) (map[int]PageReading, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT page, seq, text, source, engine, model, note, read_by, read_at
+		`SELECT page, seq, text, source, engine, model, strategy, note, read_by, read_at
 		   FROM page_readings WHERE doc = ? AND active = 1`, doc)
 	if err != nil {
 		return nil, err
@@ -238,7 +242,7 @@ func (s *Store) ActiveReadings(ctx context.Context, doc string) (map[int]PageRea
 	out := map[int]PageReading{}
 	for rows.Next() {
 		r := PageReading{Doc: doc, Active: true}
-		if err := rows.Scan(&r.Page, &r.Seq, &r.Text, &r.Source, &r.Engine, &r.Model, &r.Note, &r.By, &r.At); err != nil {
+		if err := rows.Scan(&r.Page, &r.Seq, &r.Text, &r.Source, &r.Engine, &r.Model, &r.Strategy, &r.Note, &r.By, &r.At); err != nil {
 			return nil, err
 		}
 		out[r.Page] = r

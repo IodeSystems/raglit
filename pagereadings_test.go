@@ -81,6 +81,56 @@ func TestReadingsAccumulateAndTheOldOneIsKept(t *testing.T) {
 	}
 }
 
+// An ingest run that OCRs a page under a per-index strategy leaves a
+// page_readings row naming that strategy — config and record agree. An OCR
+// with no strategy named records an empty one, as before.
+func TestPageReadingsRecordsStrategyUsed(t *testing.T) {
+	s := openMem(t)
+	ctx := context.Background()
+
+	sg := NewSegmenter(&scriptChatter{replies: []string{
+		`{"continues_previous":false,"fragments":[{"text":"survey page text"}]}`,
+	}})
+	ocr := NewOCR(&okChatter{text: "survey page text"})
+	ocr.Strategy = "survey"
+	if _, _, err := s.ingestUnits(ctx, sg, ocr, "survey.pdf", "Survey",
+		[]ingestUnit{{page: 1, mime: "image/png", data: []byte("img")}}, FragConfig{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.PageReadings(ctx, "survey.pdf", 1)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("readings = %d, %v", len(got), err)
+	}
+	if got[0].Strategy != "survey" {
+		t.Errorf("reading strategy = %q, want the strategy actually used %q: %+v", got[0].Strategy, "survey", got[0])
+	}
+	// The other read paths carry the column too, not just PageReadings.
+	if act, err := s.ActiveReadings(ctx, "survey.pdf"); err != nil || act[1].Strategy != "survey" {
+		t.Errorf("ActiveReadings strategy = %q, %v", act[1].Strategy, err)
+	}
+	hist, herr := s.DocReadingHistory("survey.pdf")
+	if herr != nil || len(hist) != 1 || hist[0].Strategy != "survey" {
+		t.Errorf("DocReadingHistory = %+v, %v, want one row naming survey", hist, herr)
+	}
+
+	// No strategy named (pure project default): the row records ''.
+	sg2 := NewSegmenter(&scriptChatter{replies: []string{
+		`{"continues_previous":false,"fragments":[{"text":"plain page text"}]}`,
+	}})
+	plain := NewOCR(&okChatter{text: "plain page text"})
+	if _, _, err := s.ingestUnits(ctx, sg2, plain, "plain.pdf", "Plain",
+		[]ingestUnit{{page: 1, mime: "image/png", data: []byte("img2")}}, FragConfig{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.PageReadings(ctx, "plain.pdf", 1)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("plain readings = %d, %v", len(got), err)
+	}
+	if got[0].Strategy != "" {
+		t.Errorf("unnamed-strategy reading = %q, want empty", got[0].Strategy)
+	}
+}
+
 // Re-reading a document nobody corrected must not grow a row per read.
 func TestAnIdenticalRereadIsNotANewVersion(t *testing.T) {
 	dir := t.TempDir()

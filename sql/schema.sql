@@ -262,6 +262,10 @@ CREATE TABLE IF NOT EXISTS page_readings (
   -- carries the answer.
   engine     TEXT NOT NULL DEFAULT '',
   model      TEXT NOT NULL DEFAULT '',
+  -- strategy is the name of the ocr_strategy the read was made under
+  -- (indexes.<name>.ocr_strategy, else the project default). Empty when no
+  -- strategy is named, and for readings recorded before this column existed.
+  strategy   TEXT NOT NULL DEFAULT '',
   note       TEXT NOT NULL DEFAULT '',     -- how it was established
   read_by    TEXT NOT NULL DEFAULT '',
   read_at    TEXT NOT NULL DEFAULT '',

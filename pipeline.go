@@ -195,6 +195,9 @@ type resolvedPage struct {
 	text   string
 	engine string
 	model  string
+	// strategy is the ocr_strategy the read was made under (ocr.Strategy on
+	// image pages). Empty for non-OCR pages and when no strategy is named.
+	strategy string
 	// frontmatter is the length of the leading block fragmentOverlap emits as its
 	// own FragOriginFrontmatter fragment (see ingestUnit.frontmatter).
 	frontmatter int
@@ -269,6 +272,7 @@ func (s *Store) ingestUnits(ctx context.Context, sg *Segmenter, ocr *OCR, docPat
 		// pdfUnits. Named so, because the one thing worse than an unread page is
 		// an unread page that looks read.
 		engine, model := "text-layer", ""
+		strategy := ""
 		if u.isImage() {
 			if ocr == nil {
 				sl.Fail("ocr", "", fmt.Errorf("page %d is an image but no OCR is configured", u.page))
@@ -310,6 +314,7 @@ func (s *Store) ingestUnits(ctx context.Context, sg *Segmenter, ocr *OCR, docPat
 			} else {
 				model = engine
 			}
+			strategy = ocr.Strategy
 			ocrEngines[engine]++
 			if isVisionEngine(engine) {
 				sawVision = true
@@ -324,7 +329,7 @@ func (s *Store) ingestUnits(ctx context.Context, sg *Segmenter, ocr *OCR, docPat
 		} else if u.page >= 1 {
 			provenance = append(provenance, stagedPage{page: u.page, engine: engine})
 		}
-		pages = append(pages, resolvedPage{page: u.page, text: text, engine: engine, model: model, frontmatter: u.frontmatter, fileText: u.fileText, code: u.code})
+		pages = append(pages, resolvedPage{page: u.page, text: text, engine: engine, model: model, strategy: strategy, frontmatter: u.frontmatter, fileText: u.fileText, code: u.code})
 	}
 	// Every page a hole is a failed document; some holes among readable pages is a
 	// partial one, which is worth keeping. Reported either way, because an ingest
@@ -715,8 +720,9 @@ func textHashOf(frags []stagedFrag) string {
 }
 
 // recordPageReadings stores this run's transcription of each page, attributed to
-// the engine and model that produced it. Best-effort: the document is indexed
-// either way, and a missing provenance row is worth less than a failed ingest.
+// the engine, model and ocr_strategy that produced it. Best-effort: the
+// document is indexed either way, and a missing provenance row is worth less
+// than a failed ingest.
 func (s *Store) recordPageReadings(ctx context.Context, docPath string, pages []resolvedPage) {
 	if docPath == "" {
 		return
@@ -728,7 +734,7 @@ func (s *Store) recordPageReadings(ctx context.Context, docPath string, pages []
 		}
 		_ = s.AddPageReading(ctx, PageReading{
 			Doc: docPath, Page: p.page, Text: p.text,
-			Source: "machine", Engine: p.engine, Model: p.model, At: now,
+			Source: "machine", Engine: p.engine, Model: p.model, Strategy: p.strategy, At: now,
 		})
 	}
 }
