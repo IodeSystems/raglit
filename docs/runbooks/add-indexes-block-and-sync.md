@@ -164,10 +164,10 @@ something this runbook adds.
 
 | Claim | Location |
 |-------|----------|
-| `runSync` refuses when `len(cfg.Indexes) == 0` | `cmd/raglit/sync.go:55` |
-| Dry run prints `index %q: %d file(s)` and changes nothing | `cmd/raglit/sync.go:75` |
-| Real sync POSTs `/api/sync`, then prints `queued %d file(s), removed %d document(s) across %d index(es)` | `cmd/raglit/sync.go:89`, `cmd/raglit/sync.go:106` |
-| `watch: true` registers the home via `/api/watch` after a real sync | `cmd/raglit/sync.go:111` |
+| `runSync` refuses when `len(cfg.Indexes) == 0` | `cmd/raglit/sync.go:47` |
+| Dry run prints `index %q: %d file(s)` and changes nothing | `cmd/raglit/sync.go:78` |
+| Real sync POSTs `/api/sync`, then prints `queued %d file(s), removed %d document(s) across %d index(es)` | `cmd/raglit/sync.go:89`, `cmd/raglit/sync.go:108` |
+| `watch: true` registers the home via `/api/watch` after a real sync | `cmd/raglit/sync.go:113` |
 | `PlanSources` resolves each index's roots to concrete files | `sources.go:106` |
 | `Config.Indexes`, `IndexConfig`, `Root` (bare string or `{path, include, ignore}`) | `config.go:222`, `config.go:335`, `config.go:376` |
 | Built-in ignore: dot-entries, `node_modules`, `vendor`, raglit sidecars | `sources.go:33` |
