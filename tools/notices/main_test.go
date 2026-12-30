@@ -39,6 +39,71 @@ func TestGoModule(t *testing.T) {
 	}
 }
 
+// extraNotices carries poly-lsp-mcp's THIRD_PARTY_NOTICES through the same
+// classify + allow-list path as a license file: an MIT extra file is carried,
+// a copyleft or unrecognised one is a problem, and modules with no entry are
+// untouched even if they ship such a file.
+func TestGoModuleExtraNotices(t *testing.T) {
+	const poly = "github.com/iodesystems/poly-lsp-mcp"
+	mod := func(files map[string]string) string {
+		d := t.TempDir()
+		for n, body := range files {
+			if err := os.WriteFile(filepath.Join(d, n), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return d
+	}
+	mit := "Permission is hereby granted, free of charge, to any person"
+	license := "MIT License\n\nCopyright (c) poly-lsp-mcp authors\n\n" + mit
+
+	p, probs := goModule(poly, "v0.5.4", mod(map[string]string{
+		"LICENSE": license,
+		"THIRD_PARTY_NOTICES": "Copyright (c) Grammar Author, Go grammar\n\n" +
+			"Permission is hereby granted, free of charge, to any person",
+	}))
+	if len(probs) != 0 {
+		t.Fatalf("MIT extra file: problems %v", probs)
+	}
+	if p.License != "MIT" || len(p.Texts) != 2 {
+		t.Fatalf("MIT extra file: %+v, want license MIT and 2 texts", p)
+	}
+	if p.Texts[1].File != "THIRD_PARTY_NOTICES" || !strings.Contains(p.Texts[1].Body, "Copyright (c) Grammar Author") {
+		t.Fatalf("MIT extra file: second text = %+v, want THIRD_PARTY_NOTICES with grammar copyright", p.Texts[1])
+	}
+
+	for name, body := range map[string]string{
+		"gpl":     "GNU GENERAL PUBLIC LICENSE Version 3",
+		"unknown": "All rights reserved.",
+	} {
+		p, probs := goModule(poly, "v1", mod(map[string]string{
+			"LICENSE":             license,
+			"THIRD_PARTY_NOTICES": body,
+		}))
+		if len(probs) != 1 || !strings.Contains(probs[0], "THIRD_PARTY_NOTICES") {
+			t.Errorf("%s extra file: problems %v, want one naming THIRD_PARTY_NOTICES", name, probs)
+		}
+		if p.License != "MIT" {
+			t.Errorf("%s extra file: license %q, want MIT (extra text must not set it)", name, p.License)
+		}
+	}
+
+	// No entry: a THIRD_PARTY_NOTICES file is not read at all, so even a
+	// copyleft one in another module is neither carried nor a problem.
+	p, probs = goModule("ex/other", "v1", mod(map[string]string{
+		"LICENSE":             license,
+		"THIRD_PARTY_NOTICES": "GNU GENERAL PUBLIC LICENSE Version 3",
+	}))
+	if len(probs) != 0 || len(p.Texts) != 1 {
+		t.Fatalf("module without entry: %+v %v, want only its LICENSE", p, probs)
+	}
+
+	// An entry naming a missing file fails rather than silently dropping it.
+	if _, probs := goModule(poly, "v1", mod(map[string]string{"LICENSE": license})); len(probs) != 1 || !strings.Contains(probs[0], "THIRD_PARTY_NOTICES") {
+		t.Errorf("missing extra file: problems %v, want one naming THIRD_PARTY_NOTICES", probs)
+	}
+}
+
 func TestNPMAllowed(t *testing.T) {
 	for expr, want := range map[string]bool{
 		"MIT": true, "(MIT OR GPL-3.0)": true, "MIT AND BSD-3-Clause": true,

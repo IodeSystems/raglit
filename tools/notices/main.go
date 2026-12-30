@@ -50,6 +50,15 @@ var reviewed = map[string]string{
 	"modernc.org/sqlite LICENSE-3RD-PARTY.md": "index of component licenses; not a license",
 }
 
+// extraNotices are per-module files that carry third-party notices the standard
+// license/notice file names do not match. poly-lsp-mcp's grammar copyright
+// texts (all MIT) sit in THIRD_PARTY_NOTICES, which matches neither licenseFile
+// nor noticeFile; the 12 grammar blobs it documents are embedded in the binary,
+// so MIT requires the texts be kept in copies.
+var extraNotices = map[string][]string{
+	"github.com/iodesystems/poly-lsp-mcp": {"THIRD_PARTY_NOTICES"},
+}
+
 // rules classify license text. Order matters: copyleft first, so a text that
 // quotes another license is caught by the stricter one.
 var rules = []struct {
@@ -167,6 +176,7 @@ func goModule(path, version, dir string) (pkg, []string) {
 		return p, []string{fmt.Sprintf("%s: %v", path, err)}
 	}
 	var problems []string
+	seen := map[string]bool{}
 	for _, e := range ents {
 		name := e.Name()
 		if e.IsDir() || !(licenseFile.MatchString(name) || noticeFile.MatchString(name)) {
@@ -177,34 +187,58 @@ func goModule(path, version, dir string) (pkg, []string) {
 			problems = append(problems, fmt.Sprintf("%s %s: %v", path, name, err))
 			continue
 		}
+		seen[name] = true
 		p.Texts = append(p.Texts, text{File: name, Body: string(b)})
 		if noticeFile.MatchString(name) {
 			continue
 		}
-		// A reviewed file is settled by the review, not the rules: some are
-		// texts no rule recognises, and some quote a license they are not.
-		if r, ok := reviewed[path+" "+name]; ok {
-			if allowed[r] && p.License == "" {
-				p.License = r
-			}
+		problems = append(problems, checkLicenseText(&p, path, name, b, true)...)
+	}
+	// Extra-notices files go through the license branch, not the notice
+	// bypass above: they must classify as allowed, so an entry can never
+	// silently drag in a license the allow-list rejects.
+	for _, name := range extraNotices[path] {
+		if seen[name] {
 			continue
 		}
-		lic := classify(string(b))
-		if lic == "" {
-			problems = append(problems, fmt.Sprintf("%s %s: license text not recognised; read it and add it to reviewed", path, name))
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s %s: %v", path, name, err))
 			continue
 		}
-		if !allowed[lic] {
-			problems = append(problems, fmt.Sprintf("%s %s: %s is not on the allow-list", path, name, lic))
-		}
-		if p.License == "" {
-			p.License = lic
-		}
+		p.Texts = append(p.Texts, text{File: name, Body: string(b)})
+		problems = append(problems, checkLicenseText(&p, path, name, b, false)...)
 	}
 	if p.License == "" && len(problems) == 0 {
 		problems = append(problems, path+": no license file")
 	}
 	return p, problems
+}
+
+// checkLicenseText classifies b as a license file. A reviewed file is settled
+// by the review, not the rules: some are texts no rule recognises, and some
+// quote a license they are not. When setLicense is true the first classified
+// (or reviewed, allowed) license becomes the module's; extra-notices files
+// pass false, since they add text without being the module's license.
+func checkLicenseText(p *pkg, path, name string, b []byte, setLicense bool) []string {
+	if r, ok := reviewed[path+" "+name]; ok {
+		if setLicense && allowed[r] && p.License == "" {
+			p.License = r
+		}
+		return nil
+	}
+	lic := classify(string(b))
+	if lic == "" {
+		return []string{fmt.Sprintf("%s %s: license text not recognised; read it and add it to reviewed", path, name)}
+	}
+	var problems []string
+	if !allowed[lic] {
+		problems = append(problems, fmt.Sprintf("%s %s: %s is not on the allow-list", path, name, lic))
+	}
+	if setLicense && p.License == "" {
+		p.License = lic
+	}
+	return problems
 }
 
 // npmPackages is the web UI's production dependency tree: what the bundle can
