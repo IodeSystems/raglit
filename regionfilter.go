@@ -80,11 +80,66 @@ func toGray(img image.Image) *image.Gray {
 	if g, ok := img.(*image.Gray); ok {
 		return g
 	}
+	switch im := img.(type) {
+	case *image.RGBA:
+		return grayFromRGBA(im)
+	case *image.NRGBA:
+		return grayFromNRGBA(im)
+	}
 	b := img.Bounds()
 	out := image.NewGray(image.Rect(0, 0, b.Dx(), b.Dy()))
 	for y := 0; y < b.Dy(); y++ {
 		for x := 0; x < b.Dx(); x++ {
 			out.SetGray(x, y, color.GrayModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.Gray))
+		}
+	}
+	return out
+}
+
+// grayFromRGBA converts an *image.RGBA reading Pix directly. The arithmetic
+// mirrors color.GrayModel exactly: each 8-bit channel is expanded to 16 bits
+// (v*0x101, as RGBA.RGBA does) and combined with the 19595/38470/7471 weights
+// and the 1<<15 rounding term, shifted by 24. The channels are already
+// premultiplied, so no alpha scaling is applied.
+func grayFromRGBA(src *image.RGBA) *image.Gray {
+	b := src.Bounds()
+	out := image.NewGray(image.Rect(0, 0, b.Dx(), b.Dy()))
+	for y := 0; y < b.Dy(); y++ {
+		// Pix[0] is Bounds().Min, so the loop offsets index Pix directly.
+		si := y * src.Stride
+		di := y * out.Stride
+		for x := 0; x < b.Dx(); x++ {
+			r := uint32(src.Pix[si]) * 0x101
+			g := uint32(src.Pix[si+1]) * 0x101
+			bl := uint32(src.Pix[si+2]) * 0x101
+			out.Pix[di] = uint8((19595*r + 38470*g + 7471*bl + 1<<15) >> 24)
+			si += 4
+			di++
+		}
+	}
+	return out
+}
+
+// grayFromNRGBA converts an *image.NRGBA reading Pix directly. The arithmetic
+// mirrors color.GrayModel exactly: each channel is first premultiplied the
+// way NRGBA.RGBA does (expand to 16 bits, then *alpha/0xff with truncating
+// division), then combined with the 19595/38470/7471 weights and the 1<<15
+// rounding term, shifted by 24.
+func grayFromNRGBA(src *image.NRGBA) *image.Gray {
+	b := src.Bounds()
+	out := image.NewGray(image.Rect(0, 0, b.Dx(), b.Dy()))
+	for y := 0; y < b.Dy(); y++ {
+		// Pix[0] is Bounds().Min, so the loop offsets index Pix directly.
+		si := y * src.Stride
+		di := y * out.Stride
+		for x := 0; x < b.Dx(); x++ {
+			a := uint32(src.Pix[si+3])
+			r := uint32(src.Pix[si]) * 0x101 * a / 0xff
+			g := uint32(src.Pix[si+1]) * 0x101 * a / 0xff
+			bl := uint32(src.Pix[si+2]) * 0x101 * a / 0xff
+			out.Pix[di] = uint8((19595*r + 38470*g + 7471*bl + 1<<15) >> 24)
+			si += 4
+			di++
 		}
 	}
 	return out

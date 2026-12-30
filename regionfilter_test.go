@@ -231,3 +231,113 @@ func TestTheMeasuredDamageIsPutToTheModel(t *testing.T) {
 		t.Error("an undamaged region must not carry a repair instruction")
 	}
 }
+
+func TestToGrayMatchesGrayModelAndAllocatesNothing(t *testing.T) {
+	checkMatches := func(t *testing.T, name string, src image.Image) {
+		t.Helper()
+		got := toGray(src)
+		if want := image.Rect(0, 0, src.Bounds().Dx(), src.Bounds().Dy()); !got.Bounds().Eq(want) {
+			t.Fatalf("%s: bounds = %v, want %v", name, got.Bounds(), want)
+		}
+		for y := src.Bounds().Min.Y; y < src.Bounds().Max.Y; y++ {
+			for x := src.Bounds().Min.X; x < src.Bounds().Max.X; x++ {
+				want := color.GrayModel.Convert(src.At(x, y)).(color.Gray).Y
+				if gotY := got.GrayAt(x-src.Bounds().Min.X, y-src.Bounds().Min.Y).Y; gotY != want {
+					t.Fatalf("%s: pixel (%d,%d) = %d, want GrayModel %d", name, x, y, gotY, want)
+				}
+			}
+		}
+	}
+
+	edge := []uint8{0, 1, 127, 128, 254, 255}
+	fill := func(px []uint8, stride, w, h int) {
+		// A deterministic LCG so every channel pair is exercised without a
+		// 256^3 exhaustive sweep; the first rows pin the boundary values.
+		state := uint32(0x12345678)
+		next := func() uint8 {
+			state = state*1664525 + 1013904223
+			return uint8(state >> 24)
+		}
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				i := y*stride + x*4
+				if y < len(edge) {
+					px[i] = edge[y]
+					px[i+1] = edge[x%len(edge)]
+					px[i+2] = edge[(x+y)%len(edge)]
+					px[i+3] = edge[(x*2+y)%len(edge)]
+				} else {
+					px[i], px[i+1], px[i+2], px[i+3] = next(), next(), next(), next()
+				}
+			}
+		}
+	}
+
+	rgba := image.NewRGBA(image.Rect(3, 2, 3+64, 2+48))
+	fill(rgba.Pix, rgba.Stride, 64, 48)
+	checkMatches(t, "RGBA", rgba)
+
+	nrgba := image.NewNRGBA(image.Rect(-2, 5, -2+64, 5+48))
+	fill(nrgba.Pix, nrgba.Stride, 64, 48)
+	checkMatches(t, "NRGBA", nrgba)
+
+	// A subimage has a stride wider than its own width and a Pix slice
+	// starting at its Min: the fast path must index from Pix[0], not Min.
+	wide := image.NewRGBA(image.Rect(0, 0, 80, 60))
+	fill(wide.Pix, wide.Stride, 80, 60)
+	checkMatches(t, "RGBA subimage", wide.SubImage(image.Rect(5, 7, 69, 55)))
+	wideNRGBA := image.NewNRGBA(image.Rect(0, 0, 80, 60))
+	fill(wideNRGBA.Pix, wideNRGBA.Stride, 80, 60)
+	checkMatches(t, "NRGBA subimage", wideNRGBA.SubImage(image.Rect(5, 7, 69, 55)))
+
+	// The generic At() fallback must still match for other formats.
+	rgb64 := image.NewRGBA64(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			rgb64.SetRGBA64(x, y, color.RGBA64{R: uint16(x * 0x1111), G: uint16(y * 0x1111), B: uint16((x + y) * 0x888), A: 0xFFFF})
+		}
+	}
+	checkMatches(t, "RGBA64 fallback", rgb64)
+
+	// Allocation must be fixed, not per pixel: image.NewGray costs exactly
+	// two (the *Gray and its Pix), for a small image just as for a large one.
+	for _, tc := range []struct {
+		name string
+		src  image.Image
+	}{{"RGBA", rgba}, {"NRGBA", nrgba}} {
+		allocs := func(src image.Image) float64 {
+			var sink *image.Gray
+			n := testing.AllocsPerRun(100, func() { sink = toGray(src) })
+			if sink == nil {
+				t.Fatalf("%s: toGray returned nil", tc.name)
+			}
+			return n
+		}
+		if got, want := allocs(tc.src), allocs(tc.src); got != want {
+			t.Errorf("%s: non-deterministic allocations %.1f vs %.1f", tc.name, got, want)
+		}
+		if got := allocs(tc.src); got > 2 {
+			t.Errorf("%s: toGray allocated %.1f times per run, want at most 2 (the output image only)", tc.name, got)
+		}
+	}
+	// Size independence is the per-pixel check: a tiny image must cost the
+	// same as the 64x48 one above.
+	smallRGBA := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	fill(smallRGBA.Pix, smallRGBA.Stride, 8, 8)
+	smallNRGBA := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	fill(smallNRGBA.Pix, smallNRGBA.Stride, 8, 8)
+	for _, tc := range []struct {
+		name       string
+		small, big image.Image
+	}{{"RGBA", smallRGBA, rgba}, {"NRGBA", smallNRGBA, nrgba}} {
+		var sink *image.Gray
+		smallAllocs := testing.AllocsPerRun(100, func() { sink = toGray(tc.small) })
+		bigAllocs := testing.AllocsPerRun(100, func() { sink = toGray(tc.big) })
+		if sink == nil {
+			t.Fatalf("%s: toGray returned nil", tc.name)
+		}
+		if smallAllocs != bigAllocs {
+			t.Errorf("%s: allocations scale with size (8x8: %.1f, 64x48: %.1f); per-pixel allocation remains", tc.name, smallAllocs, bigAllocs)
+		}
+	}
+}
