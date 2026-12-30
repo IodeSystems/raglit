@@ -13,7 +13,8 @@ func TestIngestRecipe_ChangesWithEveryTermThatShapesTheOutput(t *testing.T) {
 	base := recipeInputs{
 		VisionModel: "vision-1", EmbedModel: "embed-1", CheapEngine: "tesseract",
 		FragWindow: 9000, FragStride: 6000, FragFloor: 3000,
-		IndexHint: "RO means repair order.",
+		IndexHint:   "RO means repair order.",
+		OCRStrategy: "survey",
 	}
 	want := ingestRecipe(base)
 
@@ -32,6 +33,10 @@ func TestIngestRecipe_ChangesWithEveryTermThatShapesTheOutput(t *testing.T) {
 		// read under another.
 		{"index hint", func(i *recipeInputs) { i.IndexHint = "RO means received." }},
 		{"index hint cleared", func(i *recipeInputs) { i.IndexHint = "" }},
+		// The strategy changes the Render policy pages are read under, so a
+		// re-strategized index must not replay pooled work made under it.
+		{"ocr strategy", func(i *recipeInputs) { i.OCRStrategy = "flat" }},
+		{"ocr strategy cleared", func(i *recipeInputs) { i.OCRStrategy = "" }},
 	} {
 		got := base
 		tc.mut(&got)

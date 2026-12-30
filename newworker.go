@@ -44,6 +44,18 @@ type Models struct {
 	// OCR selects and tunes the cheap first-pass engine, and its default
 	// strategy supplies the resolution policy.
 	OCR OCRConfig
+	// OCRStrategyName, OCRStrategyRender and OCRStrategyResolved carry the
+	// strategy the host resolved for THIS worker's index
+	// (Config.StrategyFor(index)): the name as written (per-index choice,
+	// else the project default, else "") and that strategy's Render policy.
+	// NewWorker attaches the cheap OCR with OCRStrategyRender and records
+	// OCRStrategyName on the OCR. Resolved distinguishes "the host resolved,
+	// possibly to the zero strategy (an unknown name degrades to zero)"
+	// from "the host did not resolve" — the latter keeps the old behaviour
+	// of resolving the project default from OCRConfig alone.
+	OCRStrategyName     string
+	OCRStrategyRender   RenderPolicy
+	OCRStrategyResolved bool
 	// Fragmenter parameters. Zero → the defaults (ResolveFragParams).
 	FragWindow, FragStride, FragFloor int
 	// CodeCeiling caps a code/section fragment in characters, below the embed
@@ -293,13 +305,27 @@ func AttachCheapOCR(ocr *OCR, oc OCRConfig, render RenderPolicy) error {
 	return nil
 }
 
-// attachDefaultCheapOCR is AttachCheapOCR with the PROJECT default strategy's
-// resolution policy, not a per-index one: a worker's OCR is built before the
-// index a document belongs to is known here. Threading it is what the
-// per-index `ocr_strategy` still needs to take effect on the ingest path.
-func attachDefaultCheapOCR(ocr *OCR, oc OCRConfig) {
-	st := Config{OCR: oc}.StrategyFor("")
-	if err := AttachCheapOCR(ocr, oc, st.Render); err != nil {
+// resolvedOCRStrategy is the (name, Render policy) NewWorker attaches the
+// cheap OCR with: the host's per-index resolution when it made one, else
+// the project default resolved from OCRConfig alone — today's behaviour
+// for a caller that never resolves per index.
+func (m Models) resolvedOCRStrategy() (string, RenderPolicy) {
+	if m.OCRStrategyResolved {
+		return m.OCRStrategyName, m.OCRStrategyRender
+	}
+	st := Config{OCR: m.OCR}.StrategyFor("")
+	return m.OCR.Strategy, st.Render
+}
+
+// attachStrategyCheapOCR is AttachCheapOCR under a resolved strategy: it
+// records the strategy name on the OCR (so the record step can name it)
+// and attaches with the strategy's Render policy.
+func attachStrategyCheapOCR(ocr *OCR, oc OCRConfig, strategy string, render RenderPolicy) {
+	if ocr == nil {
+		return
+	}
+	ocr.Strategy = strategy
+	if err := AttachCheapOCR(ocr, oc, render); err != nil {
 		fmt.Fprintf(os.Stderr, "raglit: %v — OCR falling back to vision-only\n", err)
 	}
 }
@@ -308,9 +334,9 @@ func attachDefaultCheapOCR(ocr *OCR, oc OCRConfig) {
 // else tesseract when it is on PATH. nil when neither exists. Every page is
 // taken from the engine as read (OCR.PageAsSeen), and figures are not
 // described, since describing one needs the vision model.
-func TesseractOnlyOCR(oc OCRConfig) *OCR {
+func TesseractOnlyOCR(oc OCRConfig, strategy string, render RenderPolicy) *OCR {
 	ocr := NewOCR(nil)
-	attachDefaultCheapOCR(ocr, oc)
+	attachStrategyCheapOCR(ocr, oc, strategy, render)
 	if ocr.Cheap == nil {
 		t := NewTesseractEngine(oc.TesseractBin, oc.TesseractLang)
 		if _, err := exec.LookPath(t.Bin); err != nil {
@@ -346,6 +372,9 @@ func setEmbedderFromModels(store *Store, m Models) {
 func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 	m.Channels = m.channels()
 	w := &Worker{Store: store, Code: m.Code}
+	// The strategy this worker's index resolves to, once: both OCR paths
+	// attach with it, and the pool recipe keys on its name.
+	strategyName, strategyRender := m.resolvedOCRStrategy()
 	// This worker's per-job token tally (tokentally.go). Set BEFORE the embed
 	// probe and every usageHook/UsageVector below, because those wrap clients
 	// that capture m.OnUsage into a closure at build time: a listener installed
@@ -459,7 +488,7 @@ func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 		// every prompt that reads it. Read once here rather than per page: it is
 		// a property of the index, and the worker is per-index.
 		w.OCR.Collection = store.IndexHint()
-		attachDefaultCheapOCR(w.OCR, m.OCR)
+		attachStrategyCheapOCR(w.OCR, m.OCR, strategyName, strategyRender)
 		// Only used when a page escalates to the VLM (llm-seg); text never does.
 		// Its own client, because the segmenter's job is a structured tool call
 		// over TEXT and the vision model is chosen for reading PIXELS.
@@ -476,7 +505,7 @@ func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 		if m.Segment.Model != "" && m.Segment.Model != m.Vision.Model {
 			log.Printf("raglit: segmenter model=%s (vision model=%s)", m.Segment.Model, m.Vision.Model)
 		}
-	} else if ocr := TesseractOnlyOCR(m.OCR); ocr != nil {
+	} else if ocr := TesseractOnlyOCR(m.OCR, strategyName, strategyRender); ocr != nil {
 		// No vision model (USER 2026-10-22: vision may be unavailable): scans and
 		// images are read by the local engine alone. Without one, they fail as
 		// unreadable, which is what w.OCR == nil already does.
@@ -499,7 +528,8 @@ func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 			VisionModel: m.Vision.Model, EmbedModel: m.Embed.Model,
 			CheapEngine: cheapEngine,
 			FragWindow:  fw, FragStride: fs, FragFloor: ff,
-			IndexHint: store.IndexHint(),
+			IndexHint:   store.IndexHint(),
+			OCRStrategy: strategyName,
 		})))
 	}
 	return w
@@ -521,13 +551,19 @@ type recipeInputs struct {
 	// document replaying the reading it got under the old one, and nothing
 	// would say so — the pool would report a hit and the job would report done.
 	IndexHint string
+	// OCRStrategy is the resolved ocr strategy name for the index. It is IN
+	// the recipe because it changes the Render policy pages are read under:
+	// a page read under one strategy is not the same page read under
+	// another, and re-strategizing an index must not replay a pooled
+	// reading made under the old one.
+	OCRStrategy string
 }
 
 // ingestRecipe renders the pool key's inputs. Its own function so the thing
 // that must not silently lose a term can be asserted on.
 func ingestRecipe(in recipeInputs) string {
-	return fmt.Sprintf("seg=%s|emb=%s|ocr=%s|frag=overlap,w=%d,s=%d,f=%d|fig=%d|hint=%s",
+	return fmt.Sprintf("seg=%s|emb=%s|ocr=%s|frag=overlap,w=%d,s=%d,f=%d|fig=%d|hint=%s|strat=%s",
 		in.VisionModel, in.EmbedModel, in.CheapEngine,
 		in.FragWindow, in.FragStride, in.FragFloor,
-		FigurePromptVersion(), HashHex([]byte(in.IndexHint)))
+		FigurePromptVersion(), HashHex([]byte(in.IndexHint)), in.OCRStrategy)
 }

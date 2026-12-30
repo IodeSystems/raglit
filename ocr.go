@@ -34,8 +34,14 @@ type OCR struct {
 	// which model it talks to — but a transcription whose author is unrecorded
 	// cannot be told from one a different model produced, and a corpus outlives
 	// several models.
-	Model  string
-	Prompt string // transcription instruction; "" → Prompt(PromptPlain)
+	Model string
+	// Strategy is the name of the ocr strategy this OCR was built under
+	// (indexes.<name>.ocr_strategy, else the project default), resolved by
+	// the host and carried on Models. Empty when no strategy is named.
+	// Recorded with each page reading so config and record agree on the
+	// policy actually used; it also keys the pool recipe.
+	Strategy string
+	Prompt   string // transcription instruction; "" → Prompt(PromptPlain)
 	// Collection is what the corpus owner says about reading THIS collection
 	// (Store.IndexHint) — appended to every reading prompt.
 	//

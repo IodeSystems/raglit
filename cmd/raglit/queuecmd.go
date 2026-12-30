@@ -75,6 +75,21 @@ func buildWorker(store *raglit.Store, lf *llmFlags, home raglit.Home, pool *ragl
 	if home != "" {
 		if cfg, _, err := raglit.LoadConfig(home); err == nil {
 			m.Embed.Model = cfg.EmbedModelFor(store.IndexName())
+			// Per-index OCR strategy (indexes.<name>.ocr_strategy): the
+			// index's own choice when it sets one, else the project
+			// default, else zero — StrategyFor's promise, and the same
+			// precedent as EmbedModelFor above. The name as written is
+			// carried too (a typo'd name degrades to the zero strategy,
+			// not to the default), so NewWorker can attach with the
+			// resolved Render policy and record the strategy actually
+			// used. Resolved here, in cmd, so raglit stays config-free.
+			if ic, ok := cfg.Indexes[store.IndexName()]; ok && ic.OCRStrategy != "" {
+				m.OCRStrategyName = ic.OCRStrategy
+			} else {
+				m.OCRStrategyName = cfg.OCR.Strategy
+			}
+			m.OCRStrategyRender = cfg.StrategyFor(store.IndexName()).Render
+			m.OCRStrategyResolved = true
 		}
 	}
 	return raglit.NewWorker(store, m, pool)

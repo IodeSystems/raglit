@@ -139,6 +139,72 @@ func TestNewWorker_SegmentDefaultsToVision(t *testing.T) {
 	}
 }
 
+// A host-resolved per-index strategy attaches its Render policy and records
+// its name on the OCR, on the vision path.
+func TestNewWorker_ResolvedOCRStrategyAttachesRenderAndName(t *testing.T) {
+	srv := propsServer(t, 8000)
+	s := testStore(t)
+	w := NewWorker(s, Models{
+		Vision:                  ModelRole{BaseURL: srv.URL + "/v1", Model: "vis"},
+		SegmentInputLimitTokens: 1000,
+		OCR:                     noTesseract,
+		OCRStrategyName:         "survey",
+		OCRStrategyRender:       RenderPolicy{BaseDPI: 350, MaxDPI: 900},
+		OCRStrategyResolved:     true,
+		Channels:                NewChannels(),
+	}, nil)
+	if w.OCR == nil {
+		t.Fatal("no OCR with a vision model")
+	}
+	if w.OCR.Strategy != "survey" {
+		t.Errorf("OCR.Strategy = %q, want survey", w.OCR.Strategy)
+	}
+	if w.OCR.Render.BaseDPI != 350 || w.OCR.Render.MaxDPI != 900 {
+		t.Errorf("OCR.Render = %+v, want the resolved strategy's policy", w.OCR.Render)
+	}
+}
+
+// With no host resolution, NewWorker keeps the old behaviour: the project
+// default strategy from OCRConfig supplies the Render policy and name.
+func TestNewWorker_UnresolvedOCRStrategyFallsBackToProjectDefault(t *testing.T) {
+	srv := propsServer(t, 8000)
+	s := testStore(t)
+	w := NewWorker(s, Models{
+		Vision:                  ModelRole{BaseURL: srv.URL + "/v1", Model: "vis"},
+		SegmentInputLimitTokens: 1000,
+		OCR: OCRConfig{
+			Strategy:   "flat",
+			Strategies: map[string]StrategyConfig{"flat": {Render: RenderPolicy{BaseDPI: 150}}},
+		},
+		Channels: NewChannels(),
+	}, nil)
+	if w.OCR == nil {
+		t.Fatal("no OCR with a vision model")
+	}
+	if w.OCR.Strategy != "flat" || w.OCR.Render.BaseDPI != 150 {
+		t.Errorf("OCR = strategy %q render %+v, want project default flat at 150", w.OCR.Strategy, w.OCR.Render)
+	}
+}
+
+// The TesseractOnly path attaches under the resolved strategy too, not the
+// project default.
+func TestNewWorker_TesseractOnlyUsesResolvedOCRStrategy(t *testing.T) {
+	s := testStore(t)
+	w := NewWorker(s, Models{
+		OCR:                 OCRConfig{CheapEngine: "tesseract", Strategy: "flat"},
+		OCRStrategyName:     "survey",
+		OCRStrategyRender:   RenderPolicy{BaseDPI: 350},
+		OCRStrategyResolved: true,
+		Channels:            NewChannels(),
+	}, nil)
+	if w.OCR == nil {
+		t.Fatal("no OCR: tesseract engine should be attached without a vision model")
+	}
+	if w.OCR.Strategy != "survey" || w.OCR.Render.BaseDPI != 350 {
+		t.Errorf("OCR = strategy %q render %+v, want resolved survey at 350", w.OCR.Strategy, w.OCR.Render)
+	}
+}
+
 // A nil registry is refused, not replaced: a fresh one per worker would split
 // one server's capacity between indexes and drop the caller's ceiling.
 func TestNewWorker_NilChannelsPanics(t *testing.T) {
