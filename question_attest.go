@@ -37,17 +37,11 @@ import (
 // QuestionProducer identifies readings sealed by this producer.
 const QuestionProducer = "raglit/questions"
 
-// QuestionRef is one passage a question's answer comes from: the fragment's
-// page and order, and an optional short quoted span a reviewer can check
-// against the page. This mirrors the refs stored on origin='question'
-// fragments; it is kept here, rather than imported from the search surface,
-// so sealing a reading does not depend on the store's hit shape.
-type QuestionRef struct {
-	Page  int    `json:"page"`
-	Ord   int    `json:"ord"`
-	Quote string `json:"quote,omitempty"`
-}
-
+// QuestionRef is defined in store.go, alongside the fragments.refs
+// column it serializes to; this producer reuses that one definition so
+// a sealed reading and an indexed question fragment always agree on
+// what a reference is.
+//
 // AnsweredQuestion is one machine-generated question and the answer the
 // document's fragments support for it. Both are required: a question with
 // no answer is an aspiration, not a claim, and an answer with no question
