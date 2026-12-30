@@ -394,7 +394,15 @@ func (r *Runner) runIdentity(ctx context.Context) {
 				drain := r.drainIdentity
 				if drain == nil {
 					drain = func(ctx context.Context, st *Store, slots int) (int, error) {
-						return (&IdentityWorker{Store: st, Slots: slots}).Drain(ctx)
+						w := &IdentityWorker{Store: st, Slots: slots}
+						// Log a non-empty About notice; a current About
+						// (empty notice) logs nothing.
+						w.OnAbout = func(_, _ bool, notice string) {
+							if notice != "" {
+								r.logf("raglit: identity queue %s: %s", name, notice)
+							}
+						}
+						return w.Drain(ctx)
 					}
 				}
 				n, werr := drain(ctx, st, slots)
