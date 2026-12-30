@@ -1147,6 +1147,20 @@ func (h Hit) Caveat() string {
 	if h.Origin == FragOriginFrontmatter {
 		return "this passage is the document's YAML frontmatter (metadata), not its body"
 	}
+	if h.Origin == fragOriginQuestion {
+		// A generated question ranks with the document's own text, but it
+		// is a machine's question, not the document's words. Name the
+		// cited source passage (Refs carries all of them) so the reader
+		// checks the answer there, not in the question.
+		if len(h.Refs) > 0 {
+			r := h.Refs[0]
+			if len(h.Refs) > 1 {
+				return fmt.Sprintf("this hit is a generated QUESTION — machine-written, not the document's words; check the cited passage (page %d, ord %d, and %d more)", r.Page, r.Ord, len(h.Refs)-1)
+			}
+			return fmt.Sprintf("this hit is a generated QUESTION — machine-written, not the document's words; check the cited passage (page %d, ord %d)", r.Page, r.Ord)
+		}
+		return "this hit is a generated QUESTION — machine-written, not the document's words, and it cites no passage"
+	}
 	// Otherwise, whether THIS text is a figure marker rather than transcription.
 	// Only when the marker is most of it: a marker inside a page of real
 	// transcription is a figure in a document, not a description of one.

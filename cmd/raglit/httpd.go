@@ -774,6 +774,10 @@ type hitRow struct {
 	// Empty for an ordinary transcription. See raglit.HitTrust.
 	Caveat string           `json:"caveat,omitempty"`
 	Trust  *raglit.HitTrust `json:"trust,omitempty"`
+	// Refs are the cited source passages for an origin='question' hit: all of
+	// them, with quotes — Caveat names only the first and counts the rest.
+	// Nil for every other hit.
+	Refs []raglit.QuestionRef `json:"refs,omitempty"`
 	// Rel is the document's display path, relative to Root (docroot.go), and
 	// what every document endpoint accepts back. DocID stays the indexed path.
 	Rel  string `json:"rel"`
@@ -844,6 +848,23 @@ type searchOut struct {
 		// over its full FTS set. Empty (omitted) when no index was searched
 		// or none of the matching documents carries a facet value.
 		Facets []raglit.Facet `json:"facets,omitempty"`
+	}
+}
+
+// searchHitRow renders one merged hit as the wire row. Refs travels with
+// the hit so a question hit's citations (all of them, with quotes) survive
+// serialisation; Caveat alone names only the first.
+func searchHitRow(ih indexedHit) hitRow {
+	h := ih.hit
+	title := h.Title
+	if title == "" {
+		title = h.Path
+	}
+	return hitRow{
+		Index: ih.index, DocID: h.Path, Title: title, Page: h.Page,
+		Score: h.Score, Snippet: clip(oneLine(h.Text), 300), Origin: h.Origin,
+		Caveat: h.Caveat(), Trust: h.Trust, Rel: h.Path, Refs: h.Refs,
+		Similarity: h.Similarity, MatchedTerms: h.Matched, QueryTerms: h.QueryTerms,
 	}
 }
 
@@ -935,17 +956,8 @@ func searchOp(reg *raglit.Registry, watch *watcher, defLimit int) func(context.C
 		idents := map[string]raglit.DocIdentity{}
 		merged := rrfMerge(lists, limit)
 		for _, ih := range merged {
+			row := searchHitRow(ih)
 			h := ih.hit
-			title := h.Title
-			if title == "" {
-				title = h.Path
-			}
-			row := hitRow{
-				Index: ih.index, DocID: h.Path, Title: title, Page: h.Page,
-				Score: h.Score, Snippet: clip(oneLine(h.Text), 300), Origin: h.Origin,
-				Caveat: h.Caveat(), Trust: h.Trust, Rel: h.Path,
-				Similarity: h.Similarity, MatchedTerms: h.Matched, QueryTerms: h.QueryTerms,
-			}
 			if st, err := reg.Read(ctx, ih.index); err == nil {
 				v, ok := views[ih.index]
 				if !ok {

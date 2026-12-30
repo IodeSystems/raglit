@@ -2,6 +2,7 @@ package raglit
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -226,5 +227,89 @@ func TestHitCaveat_FallsBackToTheDocumentLevelAnswer(t *testing.T) {
 	h := Hit{Text: "the surveyor set the corners on Thursday"}
 	if got := h.Caveat(); !strings.Contains(got, "never recorded") {
 		t.Fatalf("caveat %q", got)
+	}
+}
+
+// A generated question ranks with the document's own text, but it is a
+// machine's question, not the document's words: the hit must say so and
+// point at the cited source passage, and carry its Refs. A clean reading
+// of the document must not silence that — the question's provenance is
+// the fragment's, not the document's.
+func TestSearchQuestionHitCaveatAndRefs(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	const doc = "file:///corpus/q-caveat.pdf"
+	if err := s.Ingest(ctx, Document{Path: doc, Title: "q-caveat.pdf",
+		Fragments: []Fragment{{Page: 1, Ord: 0, Text: "The deed conveys the parcel to the buyer."}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordReading(Reading{
+		SourceSHA256: "qcaveatsha", SourcePath: doc, DocPath: doc,
+		Method: MethodTextLayer, Level: ReadingMachine, DescribedPct: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var docID int64
+	if err := s.db.QueryRow(`SELECT id FROM documents WHERE path=?`, doc).Scan(&docID); err != nil {
+		t.Fatal(err)
+	}
+	want := []QuestionRef{
+		{Page: 1, Ord: 0, Quote: "conveys the parcel to the buyer"},
+		{Page: 2, Ord: 1},
+	}
+	refs, err := marshalQuestionRefs(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(
+		`INSERT INTO fragments (doc_id, page, ord, text, origin, refs) VALUES (?, 0, 0, ?, ?, ?)`,
+		docID, "What parcel does the QuokkaUniqueTerm deed convey?", fragOriginQuestion, refs); err != nil {
+		t.Fatal(err)
+	}
+
+	hits, err := s.Search("QuokkaUniqueTerm", 10)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("hits = %d err=%v, want the one question fragment", len(hits), err)
+	}
+	h := hits[0]
+	if h.Origin != fragOriginQuestion {
+		t.Fatalf("origin = %q, want %q", h.Origin, fragOriginQuestion)
+	}
+	if !reflect.DeepEqual(h.Refs, want) {
+		t.Fatalf("Refs = %+v, want %+v", h.Refs, want)
+	}
+	cav := h.Caveat()
+	if !strings.Contains(strings.ToLower(cav), "question") || !strings.Contains(strings.ToLower(cav), "machine") {
+		t.Fatalf("caveat %q — a generated question must say so, not read as the document's words", cav)
+	}
+	if !strings.Contains(cav, "page 1") || !strings.Contains(cav, "ord 0") {
+		t.Fatalf("caveat %q — it must point at the cited source passage", cav)
+	}
+
+	own, err := s.Search("parcel", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawQuestion, sawOwn bool
+	for _, h := range own {
+		if h.Origin == fragOriginQuestion {
+			sawQuestion = true
+		}
+		if h.Origin == "" {
+			sawOwn = true
+			if h.Refs != nil {
+				t.Errorf("own-words hit carries Refs %+v, want nil", h.Refs)
+			}
+			if got := h.Caveat(); got != "" {
+				t.Errorf("own-words caveat %q, want silent for a clean transcription", got)
+			}
+		}
+	}
+	if !sawQuestion || !sawOwn {
+		t.Fatalf("search over shared words saw question=%v own=%v, want both ranked together", sawQuestion, sawOwn)
+	}
+
+	if got := (Hit{Origin: fragOriginQuestion, Text: "What parcel?"}).Caveat(); !strings.Contains(strings.ToLower(got), "question") {
+		t.Fatalf("no-refs caveat %q — generation must mark even without a citation", got)
 	}
 }

@@ -161,6 +161,26 @@ type Hit struct {
 	// recorded nothing about how the document was read — which is NOT a claim
 	// that it is reliable, and is why Caveat is non-empty in that case.
 	Trust *HitTrust `json:"trust,omitempty"`
+	// Origin is the fragment's origin: empty for the document's own text,
+	// "question" for a generated question. A question hit ranks with the
+	// document's own text but is machine-written, not the document's words.
+	Origin string `json:"origin,omitempty"`
+	// Refs are the cited source passages for a "question" hit: all of them,
+	// with quotes. Nil for every other hit.
+	Refs []QuestionRef `json:"refs,omitempty"`
+}
+
+// QuestionRef is one reference from a generated question to the document
+// fragment that answers it: page/ord locate the fragment, and Quote
+// (optional) is a short span quoted from it so a person can check the
+// reference against the page.
+//
+// Mirrored here rather than imported from raglit's root package, for the
+// reason this package exists: the contract is the JSON.
+type QuestionRef struct {
+	Page  int    `json:"page"`
+	Ord   int    `json:"ord"`
+	Quote string `json:"quote,omitempty"`
 }
 
 // HitTrust is how far a hit's text can be relied on, and about WHAT.

@@ -518,6 +518,9 @@ func taggedHits(hits []indexedHit) any {
 		// Trust is the same fact structured: method, level, described %, and the
 		// per-facet confidences. A facet that is absent is NOT claimed.
 		Trust *raglit.HitTrust `json:"trust,omitempty"`
+		// Refs are the cited source passages for an origin='question' hit:
+		// all of them, with quotes — Caveat names only the first. Nil otherwise.
+		Refs []raglit.QuestionRef `json:"refs,omitempty"`
 		// Similarity, MatchedTerms, QueryTerms: see hitRow.
 		Similarity   *float64 `json:"similarity,omitempty"`
 		MatchedTerms []string `json:"matched_terms"`
@@ -535,7 +538,7 @@ func taggedHits(hits []indexedHit) any {
 		out.Hits = append(out.Hits, outHit{
 			Index: ih.index, DocID: h.Path, Title: title, Page: h.Page,
 			Score: h.Score, Snippet: clip(oneLine(h.Text), 300), Origin: h.Origin,
-			Caveat: h.Caveat(), Trust: h.Trust,
+			Caveat: h.Caveat(), Trust: h.Trust, Refs: h.Refs,
 			Similarity: h.Similarity, MatchedTerms: h.Matched, QueryTerms: h.QueryTerms,
 		})
 	}
