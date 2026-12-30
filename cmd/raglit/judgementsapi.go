@@ -482,7 +482,8 @@ func withdrawOp(reg *raglit.Registry) func(context.Context, *withdrawIn) (*withd
 }
 
 type withdrawalsIn struct {
-	Index string `query:"index" doc:"index name (default: the default index)"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index" doc:"index name (default: the default index)"`
 }
 
 type withdrawalsOut struct {
@@ -493,7 +494,11 @@ type withdrawalsOut struct {
 
 func withdrawalsOp(reg *raglit.Registry) func(context.Context, *withdrawalsIn) (*withdrawalsOut, error) {
 	return func(ctx context.Context, in *withdrawalsIn) (*withdrawalsOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -514,8 +519,9 @@ func withdrawalsOp(reg *raglit.Registry) func(context.Context, *withdrawalsIn) (
 // failed and no view listed failed jobs.
 
 type problemsIn struct {
-	Index string `query:"index" doc:"index name (default: the default index)"`
-	Kind  string `query:"kind" doc:"only this kind (no-fragments, no-pages, job-failed, segment-degraded, llm-retries, withdrawn, unresolved-type)"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index" doc:"index name (default: the default index)"`
+	Kind    string `query:"kind" doc:"only this kind (no-fragments, no-pages, job-failed, segment-degraded, llm-retries, withdrawn, unresolved-type)"`
 }
 
 type problemsOut struct {
@@ -529,7 +535,11 @@ type problemsOut struct {
 
 func problemsOp(reg *raglit.Registry, home raglit.Home) func(context.Context, *problemsIn) (*problemsOut, error) {
 	return func(ctx context.Context, in *problemsIn) (*problemsOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
