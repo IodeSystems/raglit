@@ -168,12 +168,18 @@ func goModules(mainPkg string) ([]pkg, []string, error) {
 }
 
 // collectLicenseTexts walks dir for every regular file whose base name
-// matches licenseFile or noticeFile, in WalkDir order (root first, then
-// subdirectories lexically), and returns the texts with File set to the
+// matches licenseFile or noticeFile, and returns the texts with File set to the
 // path relative to dir. A top-level LICENSE keeps its bare name; a nested
 // one keeps its relative path, so the two stay distinct. Files that could
 // not be read are returned separately; a root that cannot be walked is
 // an error.
+//
+// Texts come back top-level first, then by increasing depth, preserving
+// WalkDir order within each depth. WalkDir alone does not guarantee this:
+// it descends into a subdirectory as soon as it meets one in lexical
+// order, so a directory sorting before LICENSE (e.g. A/) would be visited
+// first and a nested license would set the module's license before the
+// top-level one is classified.
 func collectLicenseTexts(dir string) ([]text, []fileProblem, error) {
 	var texts []text
 	var problems []fileProblem
@@ -208,6 +214,12 @@ func collectLicenseTexts(dir string) ([]text, []fileProblem, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// Top-level files first, then increasing depth, so classification in
+	// goModule sees the module's own license before any nested one.
+	sort.SliceStable(texts, func(i, j int) bool {
+		return strings.Count(texts[i].File, string(filepath.Separator)) <
+			strings.Count(texts[j].File, string(filepath.Separator))
+	})
 	return texts, problems, nil
 }
 

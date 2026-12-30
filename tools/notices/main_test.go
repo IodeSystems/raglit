@@ -151,6 +151,27 @@ func TestGoModuleNestedLicenseFiles(t *testing.T) {
 		t.Fatalf("rendered notices missing relative-path heading:\n%s", rendered)
 	}
 
+	// A subdirectory sorting before LICENSE (A/ < LICENSE byte-wise)
+	// must still not set the module's license: top-level files classify
+	// first, so the nested GPL is a problem naming A/LICENSE but
+	// p.License stays MIT. WalkDir alone descends into A/ before visiting
+	// the top-level LICENSE, so this fails without top-level-first
+	// ordering.
+	p, probs = goModule("ex/nested-first", "v1", mod(map[string]string{
+		"LICENSE":   mit,
+		"A/LICENSE": "GNU GENERAL PUBLIC LICENSE Version 3",
+	}))
+	if len(probs) != 1 || !strings.Contains(probs[0], "A/LICENSE") ||
+		!strings.Contains(probs[0], "GPL") || !strings.Contains(probs[0], "not on the allow-list") {
+		t.Fatalf("nested-first GPL: problems %v, want one naming A/LICENSE and GPL", probs)
+	}
+	if p.License != "MIT" {
+		t.Fatalf("nested-first GPL: license %q, want MIT from the top-level file", p.License)
+	}
+	if len(p.Texts) != 2 || p.Texts[0].File != "LICENSE" || p.Texts[1].File != "A/LICENSE" {
+		t.Fatalf("nested-first GPL: texts %+v, want LICENSE first, then A/LICENSE", p.Texts)
+	}
+
 	// The npm collector uses the same relative-path walk: nested license
 	// and NOTICE files are collected, other files are not.
 	texts, _, err := collectLicenseTexts(mod(map[string]string{
