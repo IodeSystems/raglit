@@ -112,8 +112,9 @@ func registerCorpusRoutes(api huma.API, g *gat.Gateway, reg *raglit.Registry, lf
 }
 
 type applyIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		Apply bool   `json:"apply,omitempty"`
 		By    string `json:"by,omitempty"`
 	}
@@ -130,7 +131,11 @@ func migrateAttachmentsOp(reg *raglit.Registry) func(context.Context, *applyIn) 
 		if err := requireAdmin(ctx, reg); err != nil {
 			return nil, err
 		}
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -155,7 +160,11 @@ type importReadingsOut struct {
 
 func importReadingsOp(reg *raglit.Registry) func(context.Context, *applyIn) (*importReadingsOut, error) {
 	return func(ctx context.Context, in *applyIn) (*importReadingsOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -173,9 +182,10 @@ func importReadingsOp(reg *raglit.Registry) func(context.Context, *applyIn) (*im
 }
 
 type sketchStatusIn struct {
-	Index string `query:"index"`
-	Width int    `query:"width"`
-	Mod   int    `query:"mod"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Width   int    `query:"width"`
+	Mod     int    `query:"mod"`
 }
 
 type sketchStatusOut struct {
@@ -184,7 +194,11 @@ type sketchStatusOut struct {
 
 func sketchStatusOp(reg *raglit.Registry) func(context.Context, *sketchStatusIn) (*sketchStatusOut, error) {
 	return func(ctx context.Context, in *sketchStatusIn) (*sketchStatusOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -204,8 +218,9 @@ func sketchStatusOp(reg *raglit.Registry) func(context.Context, *sketchStatusIn)
 }
 
 type similarProbeIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		Probe string `json:"probe" doc:"an indexed document path, or the name of what the pages were read from"`
 		// Pages, when set, are the probe's text as the caller read it (a
 		// transcription sidecar, a local extraction). Empty: Probe must be an
@@ -223,7 +238,11 @@ type similarReportOut struct {
 
 func similarProbeOp(reg *raglit.Registry) func(context.Context, *similarProbeIn) (*similarReportOut, error) {
 	return func(ctx context.Context, in *similarProbeIn) (*similarReportOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -269,7 +288,11 @@ type similarPairsOut struct {
 
 func similarPairsOp(reg *raglit.Registry) func(context.Context, *sketchStatusIn) (*similarPairsOut, error) {
 	return func(ctx context.Context, in *sketchStatusIn) (*similarPairsOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -314,7 +337,11 @@ type identicalOut struct {
 
 func identicalGroupsOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*identicalOut, error) {
 	return func(ctx context.Context, in *indexOnlyIn) (*identicalOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -339,7 +366,11 @@ type truePagesOut struct {
 
 func truePagesOp(reg *raglit.Registry) func(context.Context, *pathIn) (*truePagesOut, error) {
 	return func(ctx context.Context, in *pathIn) (*truePagesOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -362,7 +393,11 @@ type digestOut struct {
 
 func getAboutOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*digestOut, error) {
 	return func(ctx context.Context, in *indexOnlyIn) (*digestOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -376,7 +411,11 @@ func getAboutOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*dige
 
 func writeAboutOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*digestOut, error) {
 	return func(ctx context.Context, in *indexOnlyIn) (*digestOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -400,7 +439,11 @@ type tagAuditOut struct {
 
 func tagAuditOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*tagAuditOut, error) {
 	return func(ctx context.Context, in *indexOnlyIn) (*tagAuditOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -419,8 +462,9 @@ func tagAuditOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*tagA
 }
 
 type mergeTagsIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		Merges []string `json:"merges" doc:"each \"old,other=>new\""`
 		By     string   `json:"by,omitempty" doc:"who ruled the merge"`
 	}
@@ -436,7 +480,11 @@ type mergeTagsOut struct {
 
 func mergeTagsOp(reg *raglit.Registry) func(context.Context, *mergeTagsIn) (*mergeTagsOut, error) {
 	return func(ctx context.Context, in *mergeTagsIn) (*mergeTagsOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -507,7 +555,11 @@ type proposeTagMergesOut struct {
 
 func proposeTagMergesOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*proposeTagMergesOut, error) {
 	return func(ctx context.Context, in *indexOnlyIn) (*proposeTagMergesOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -529,8 +581,9 @@ func proposeTagMergesOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn
 }
 
 type listProposalsIn struct {
-	Index  string `query:"index"`
-	Status string `query:"status"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Status  string `query:"status"`
 }
 
 type listProposalsOut struct {
@@ -541,7 +594,11 @@ type listProposalsOut struct {
 
 func listTagMergeProposalsOp(reg *raglit.Registry) func(context.Context, *listProposalsIn) (*listProposalsOut, error) {
 	return func(ctx context.Context, in *listProposalsIn) (*listProposalsOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -557,8 +614,9 @@ func listTagMergeProposalsOp(reg *raglit.Registry) func(context.Context, *listPr
 }
 
 type proposalIDIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		ID int64 `json:"id"`
 	}
 }
@@ -571,7 +629,11 @@ type proposalOut struct {
 
 func acceptTagMergeProposalOp(reg *raglit.Registry) func(context.Context, *proposalIDIn) (*proposalOut, error) {
 	return func(ctx context.Context, in *proposalIDIn) (*proposalOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -579,13 +641,19 @@ func acceptTagMergeProposalOp(reg *raglit.Registry) func(context.Context, *propo
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		return &proposalOut{Body: struct{ Proposal raglit.TagMergeProposalRecord `json:"proposal"` }{r}}, nil
+		return &proposalOut{Body: struct {
+			Proposal raglit.TagMergeProposalRecord `json:"proposal"`
+		}{r}}, nil
 	}
 }
 
 func rejectTagMergeProposalOp(reg *raglit.Registry) func(context.Context, *proposalIDIn) (*proposalOut, error) {
 	return func(ctx context.Context, in *proposalIDIn) (*proposalOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -593,14 +661,17 @@ func rejectTagMergeProposalOp(reg *raglit.Registry) func(context.Context, *propo
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		return &proposalOut{Body: struct{ Proposal raglit.TagMergeProposalRecord `json:"proposal"` }{r}}, nil
+		return &proposalOut{Body: struct {
+			Proposal raglit.TagMergeProposalRecord `json:"proposal"`
+		}{r}}, nil
 	}
 }
 
 type readingsIn struct {
-	Index string `query:"index"`
-	Path  string `query:"path" required:"true"`
-	Page  int    `query:"page"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Path    string `query:"path" required:"true"`
+	Page    int    `query:"page"`
 }
 
 type readingsOut struct {
@@ -611,7 +682,11 @@ type readingsOut struct {
 
 func readingsOp(reg *raglit.Registry) func(context.Context, *readingsIn) (*readingsOut, error) {
 	return func(ctx context.Context, in *readingsIn) (*readingsOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -647,8 +722,9 @@ func readingsOp(reg *raglit.Registry) func(context.Context, *readingsIn) (*readi
 }
 
 type putFieldsIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		Path   string          `json:"path" doc:"document path, or a reference matching exactly one"`
 		Fields json.RawMessage `json:"fields"`
 		By     string          `json:"by,omitempty"`
@@ -661,7 +737,11 @@ type putFieldsOut struct {
 
 func putFieldsOp(reg *raglit.Registry) func(context.Context, *putFieldsIn) (*putFieldsOut, error) {
 	return func(ctx context.Context, in *putFieldsIn) (*putFieldsOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -674,20 +754,25 @@ func putFieldsOp(reg *raglit.Registry) func(context.Context, *putFieldsIn) (*put
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		out := &putFieldsOut{}
-		out.Body = fieldsBody{Index: in.Index, Path: path, Type: got.Type, Fields: got.Fields,
+		out.Body = fieldsBody{Index: index, Path: path, Type: got.Type, Fields: got.Fields,
 			Source: got.Source, Model: got.Model, At: got.At, TextHash: got.TextHash, TypeHash: got.TypeHash}
 		return out, nil
 	}
 }
 
 type fieldsTargetsIn struct {
-	Index string `query:"index"`
-	Force bool   `query:"force"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Force   bool   `query:"force"`
 }
 
 func fieldsTargetsOp(reg *raglit.Registry) func(context.Context, *fieldsTargetsIn) (*pathsOut, error) {
 	return func(ctx context.Context, in *fieldsTargetsIn) (*pathsOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -726,7 +811,11 @@ type fieldsStatusOut struct {
 
 func fieldsStatusOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*fieldsStatusOut, error) {
 	return func(ctx context.Context, in *indexOnlyIn) (*fieldsStatusOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -757,8 +846,9 @@ func fieldsStatusOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*
 // validates before it hands the query over rather than trusting the store's
 // error message to be stable.
 type fieldsQueryIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		Constraints []struct {
 			Field string `json:"field" doc:"the field to constrain"`
 			Op    string `json:"op" doc:"eq | gt | gte | lt | lte"`
@@ -778,6 +868,10 @@ type fieldsQueryOut struct {
 
 func fieldsQueryOp(reg *raglit.Registry) func(context.Context, *fieldsQueryIn) (*fieldsQueryOut, error) {
 	return func(ctx context.Context, in *fieldsQueryIn) (*fieldsQueryOut, error) {
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
 		q := raglit.FieldQuery{}
 		if in.Body.Sort != nil {
 			q.SortField = *in.Body.Sort
@@ -798,7 +892,7 @@ func fieldsQueryOp(reg *raglit.Registry) func(context.Context, *fieldsQueryIn) (
 			}
 			q.Constraints = append(q.Constraints, raglit.FieldConstraint{Field: c.Field, Op: raglit.FieldOp(c.Op), Value: c.Value})
 		}
-		st, err := readIdx(ctx, reg, in.Index)
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -823,7 +917,11 @@ type identitiesOut struct {
 
 func identitiesOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*identitiesOut, error) {
 	return func(ctx context.Context, in *indexOnlyIn) (*identitiesOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -841,9 +939,10 @@ func identitiesOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*id
 }
 
 type identifyTargetsIn struct {
-	Index string `query:"index"`
-	Force bool   `query:"force" doc:"every document"`
-	Mode  string `query:"mode" doc:"identity (default) | tags"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Force   bool   `query:"force" doc:"every document"`
+	Mode    string `query:"mode" doc:"identity (default) | tags"`
 }
 
 type pathsOut struct {
@@ -854,7 +953,11 @@ type pathsOut struct {
 
 func identifyTargetsOp(reg *raglit.Registry) func(context.Context, *identifyTargetsIn) (*pathsOut, error) {
 	return func(ctx context.Context, in *identifyTargetsIn) (*pathsOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -884,13 +987,18 @@ func identifyTargetsOp(reg *raglit.Registry) func(context.Context, *identifyTarg
 }
 
 type matchIn struct {
-	Index string `query:"index"`
-	Ref   string `query:"ref" required:"true"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Ref     string `query:"ref" required:"true"`
 }
 
 func matchDocumentsOp(reg *raglit.Registry) func(context.Context, *matchIn) (*pathsOut, error) {
 	return func(ctx context.Context, in *matchIn) (*pathsOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -908,13 +1016,18 @@ func matchDocumentsOp(reg *raglit.Registry) func(context.Context, *matchIn) (*pa
 }
 
 type sameHashIn struct {
-	Index  string `query:"index"`
-	SHA256 string `query:"sha256" required:"true"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	SHA256  string `query:"sha256" required:"true"`
 }
 
 func sameHashOp(reg *raglit.Registry) func(context.Context, *sameHashIn) (*sameBytesOut, error) {
 	return func(ctx context.Context, in *sameHashIn) (*sameBytesOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -939,7 +1052,11 @@ type sameBytesOut struct {
 
 func sameBytesOp(reg *raglit.Registry) func(context.Context, *pathIn) (*sameBytesOut, error) {
 	return func(ctx context.Context, in *pathIn) (*sameBytesOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -964,7 +1081,11 @@ type hintOut struct {
 
 func getIndexHintOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*hintOut, error) {
 	return func(ctx context.Context, in *indexOnlyIn) (*hintOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -975,19 +1096,25 @@ func getIndexHintOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*
 }
 
 type indexOnlyIn struct {
-	Index string `query:"index"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
 }
 
 type putHintIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		Hint string `json:"hint"`
 	}
 }
 
 func putIndexHintOp(reg *raglit.Registry) func(context.Context, *putHintIn) (*hintOut, error) {
 	return func(ctx context.Context, in *putHintIn) (*hintOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -1008,7 +1135,11 @@ type captionProfileOut struct {
 
 func getCaptionProfileOp(reg *raglit.Registry) func(context.Context, *indexOnlyIn) (*captionProfileOut, error) {
 	return func(ctx context.Context, in *indexOnlyIn) (*captionProfileOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -1019,15 +1150,20 @@ func getCaptionProfileOp(reg *raglit.Registry) func(context.Context, *indexOnlyI
 }
 
 type putCaptionProfileIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		Profile string `json:"profile"`
 	}
 }
 
 func putCaptionProfileOp(reg *raglit.Registry) func(context.Context, *putCaptionProfileIn) (*captionProfileOut, error) {
 	return func(ctx context.Context, in *putCaptionProfileIn) (*captionProfileOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -1041,8 +1177,9 @@ func putCaptionProfileOp(reg *raglit.Registry) func(context.Context, *putCaption
 }
 
 type putDocTypeIn struct {
-	Index string `query:"index"`
-	Body  raglit.DocType
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    raglit.DocType
 }
 
 type docTypeOut struct {
@@ -1055,7 +1192,11 @@ type docTypeOut struct {
 
 func putDocTypeOp(reg *raglit.Registry) func(context.Context, *putDocTypeIn) (*docTypeOut, error) {
 	return func(ctx context.Context, in *putDocTypeIn) (*docTypeOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -1087,13 +1228,18 @@ func docTypeResult(st *raglit.Store, t raglit.DocType) (*docTypeOut, error) {
 }
 
 type nameIn struct {
-	Index string `query:"index"`
-	Name  string `query:"name" required:"true"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Name    string `query:"name" required:"true"`
 }
 
 func deleteDocTypeOp(reg *raglit.Registry) func(context.Context, *nameIn) (*okOut, error) {
 	return func(ctx context.Context, in *nameIn) (*okOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -1107,8 +1253,9 @@ func deleteDocTypeOp(reg *raglit.Registry) func(context.Context, *nameIn) (*okOu
 }
 
 type proposeDocTypeIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		Name string   `json:"name"`
 		Docs []string `json:"docs" doc:"example documents: paths, or any reference that matches exactly one"`
 		Save bool     `json:"save,omitempty"`
@@ -1117,12 +1264,15 @@ type proposeDocTypeIn struct {
 
 func proposeDocTypeOp(reg *raglit.Registry) func(context.Context, *proposeDocTypeIn) (*docTypeOut, error) {
 	return func(ctx context.Context, in *proposeDocTypeIn) (*docTypeOut, error) {
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
 		var st *raglit.Store
-		var err error
 		if in.Body.Save {
-			st, err = writeIdx(ctx, reg, in.Index)
+			st, err = writeIdx(ctx, reg, index)
 		} else {
-			st, err = readIdx(ctx, reg, in.Index)
+			st, err = readIdx(ctx, reg, index)
 		}
 		if err != nil {
 			return nil, err
@@ -1155,8 +1305,9 @@ func proposeDocTypeOp(reg *raglit.Registry) func(context.Context, *proposeDocTyp
 }
 
 type pathIn struct {
-	Index string `query:"index"`
-	Path  string `query:"path" required:"true"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Path    string `query:"path" required:"true"`
 }
 
 type referencesOut struct {
@@ -1167,7 +1318,11 @@ type referencesOut struct {
 
 func referencesOp(reg *raglit.Registry) func(context.Context, *pathIn) (*referencesOut, error) {
 	return func(ctx context.Context, in *pathIn) (*referencesOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -1185,8 +1340,9 @@ func referencesOp(reg *raglit.Registry) func(context.Context, *pathIn) (*referen
 }
 
 type refragmentIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		LimitChars int  `json:"limit_chars,omitempty" doc:"the embed limit in characters; 0 = probe the daemon's embed model"`
 		DryRun     bool `json:"dry_run,omitempty"`
 	}
@@ -1208,7 +1364,11 @@ type refragmentOut struct {
 
 func refragmentOp(reg *raglit.Registry, lf *llmFlags, home raglit.Home) func(context.Context, *refragmentIn) (*refragmentOut, error) {
 	return func(ctx context.Context, in *refragmentIn) (*refragmentOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
