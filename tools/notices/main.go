@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -166,33 +167,78 @@ func goModules(mainPkg string) ([]pkg, []string, error) {
 	return pkgs, problems, nil
 }
 
+// collectLicenseTexts walks dir for every regular file whose base name
+// matches licenseFile or noticeFile, in WalkDir order (root first, then
+// subdirectories lexically), and returns the texts with File set to the
+// path relative to dir. A top-level LICENSE keeps its bare name; a nested
+// one keeps its relative path, so the two stay distinct. Files that could
+// not be read are returned separately; a root that cannot be walked is
+// an error.
+func collectLicenseTexts(dir string) ([]text, []fileProblem, error) {
+	var texts []text
+	var problems []fileProblem
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path == dir {
+				return err
+			}
+			rel, relErr := filepath.Rel(dir, path)
+			if relErr != nil {
+				rel = path
+			}
+			problems = append(problems, fileProblem{rel: rel, err: err})
+			return nil
+		}
+		if d.IsDir() || !d.Type().IsRegular() ||
+			!(licenseFile.MatchString(d.Name()) || noticeFile.MatchString(d.Name())) {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			problems = append(problems, fileProblem{rel: rel, err: err})
+			return nil
+		}
+		texts = append(texts, text{File: rel, Body: string(b)})
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return texts, problems, nil
+}
+
+// fileProblem is a license/notice file that could not be read, by path
+// relative to the walked root.
+type fileProblem struct {
+	rel string
+	err error
+}
+
 // goModule reads one module's license and NOTICE files. Every license file
 // must classify as allowed or be reviewed; the module's license is its first
 // classified one.
 func goModule(path, version, dir string) (pkg, []string) {
 	p := pkg{Kind: "go", Name: path, Version: version}
-	ents, err := os.ReadDir(dir)
+	texts, readProblems, err := collectLicenseTexts(dir)
 	if err != nil {
 		return p, []string{fmt.Sprintf("%s: %v", path, err)}
 	}
 	var problems []string
+	for _, prob := range readProblems {
+		problems = append(problems, fmt.Sprintf("%s %s: %v", path, prob.rel, prob.err))
+	}
 	seen := map[string]bool{}
-	for _, e := range ents {
-		name := e.Name()
-		if e.IsDir() || !(licenseFile.MatchString(name) || noticeFile.MatchString(name)) {
+	for _, t := range texts {
+		seen[t.File] = true
+		p.Texts = append(p.Texts, t)
+		if noticeFile.MatchString(filepath.Base(t.File)) {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			problems = append(problems, fmt.Sprintf("%s %s: %v", path, name, err))
-			continue
-		}
-		seen[name] = true
-		p.Texts = append(p.Texts, text{File: name, Body: string(b)})
-		if noticeFile.MatchString(name) {
-			continue
-		}
-		problems = append(problems, checkLicenseText(&p, path, name, b, true)...)
+		problems = append(problems, checkLicenseText(&p, path, t.File, []byte(t.Body), true)...)
 	}
 	// Extra-notices files go through the license branch, not the notice
 	// bypass above: they must classify as allowed, so an entry can never
@@ -276,14 +322,8 @@ func npmPackages(webDir string) ([]pkg, []string, error) {
 				continue
 			}
 			p := pkg{Kind: "npm", Name: n, Version: d.Version, License: spdx(d.License)}
-			if ents, err := os.ReadDir(d.Path); err == nil {
-				for _, e := range ents {
-					if !e.IsDir() && (licenseFile.MatchString(e.Name()) || noticeFile.MatchString(e.Name())) {
-						if b, err := os.ReadFile(filepath.Join(d.Path, e.Name())); err == nil {
-							p.Texts = append(p.Texts, text{File: e.Name(), Body: string(b)})
-						}
-					}
-				}
+			if texts, _, err := collectLicenseTexts(d.Path); err == nil {
+				p.Texts = append(p.Texts, texts...)
 			}
 			if !npmAllowed(p.License) {
 				problems = append(problems, fmt.Sprintf("npm %s: license %q is not on the allow-list", key, p.License))

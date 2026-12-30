@@ -104,6 +104,74 @@ func TestGoModuleExtraNotices(t *testing.T) {
 	}
 }
 
+// A nested license under a different license is classified and reported
+// by its relative path, and rendered under that heading, while the
+// top-level license still sets the module's license and a nested NOTICE
+// is still bypassed.
+func TestGoModuleNestedLicenseFiles(t *testing.T) {
+	mod := func(files map[string]string) string {
+		d := t.TempDir()
+		for n, body := range files {
+			p := filepath.Join(d, n)
+			if dir := filepath.Dir(p); dir != d {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return d
+	}
+	mit := "Permission is hereby granted, free of charge, to any person"
+
+	p, probs := goModule("ex/nested", "v1", mod(map[string]string{
+		"LICENSE":              mit,
+		"vendor/foo/LICENSE":   "GNU GENERAL PUBLIC LICENSE Version 3",
+		"vendor/foo/NOTICE":    "GNU GENERAL PUBLIC LICENSE Version 3",
+		"vendor/foo/README.md": "GNU GENERAL PUBLIC LICENSE Version 3",
+	}))
+	if len(probs) != 1 || !strings.Contains(probs[0], "vendor/foo/LICENSE") ||
+		!strings.Contains(probs[0], "GPL") || !strings.Contains(probs[0], "not on the allow-list") {
+		t.Fatalf("nested GPL: problems %v, want one naming vendor/foo/LICENSE and GPL", probs)
+	}
+	if p.License != "MIT" {
+		t.Fatalf("nested GPL: license %q, want MIT from the top-level file", p.License)
+	}
+	if len(p.Texts) != 3 {
+		t.Fatalf("nested GPL: texts %+v, want top LICENSE plus nested LICENSE and NOTICE", p.Texts)
+	}
+	if p.Texts[0].File != "LICENSE" || p.Texts[1].File != "vendor/foo/LICENSE" || p.Texts[2].File != "vendor/foo/NOTICE" {
+		t.Fatalf("nested GPL: text files = %q, %q, %q, want LICENSE, vendor/foo/LICENSE, vendor/foo/NOTICE",
+			p.Texts[0].File, p.Texts[1].File, p.Texts[2].File)
+	}
+	rendered := string(render([]pkg{p}))
+	if !strings.Contains(rendered, "### vendor/foo/LICENSE") || !strings.Contains(rendered, "### LICENSE") {
+		t.Fatalf("rendered notices missing relative-path heading:\n%s", rendered)
+	}
+
+	// The npm collector uses the same relative-path walk: nested license
+	// and NOTICE files are collected, other files are not.
+	texts, _, err := collectLicenseTexts(mod(map[string]string{
+		"LICENSE":        mit,
+		"lib/LICENSE.md": "Apache License, Version 2.0",
+		"lib/NOTICE":     "Copyright Example",
+		"lib/index.js":   "Permission is hereby granted, free of charge",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, txt := range texts {
+		got = append(got, txt.File)
+	}
+	want := []string{"LICENSE", "lib/LICENSE.md", "lib/NOTICE"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("collectLicenseTexts files = %v, want %v", got, want)
+	}
+}
+
 func TestNPMAllowed(t *testing.T) {
 	for expr, want := range map[string]bool{
 		"MIT": true, "(MIT OR GPL-3.0)": true, "MIT AND BSD-3-Clause": true,
