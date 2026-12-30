@@ -721,3 +721,153 @@ func TestDocuments_CarriesCoverageMarksAndDocType(t *testing.T) {
 		t.Fatalf("final coverage = %+v, want all true", d.Coverage)
 	}
 }
+
+func questionIdentity(qs ...AnsweredQuestion) DocIdentity {
+	d := machineIdentity()
+	d.Questions = qs
+	return d
+}
+
+func questionFragmentRows(t *testing.T, s *Store) []struct {
+	Page, Ord int
+	Text      string
+} {
+	t.Helper()
+	rows, err := s.db.Query(`SELECT page, ord, text FROM fragments WHERE origin=? ORDER BY id`, fragOriginQuestion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []struct {
+		Page, Ord int
+		Text      string
+	}
+	for rows.Next() {
+		var r struct {
+			Page, Ord int
+			Text      string
+		}
+		if err := rows.Scan(&r.Page, &r.Ord, &r.Text); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func TestIdentityGeneratesQuestionFragments(t *testing.T) {
+	answer := `{"name":"2021-05-25 Form 21 purchase and sale agreement (Ardley/Brannock)",
+	  "summary":"The executed purchase and sale agreement for 1440 North Northlea Road between Ardley and Brannock.",
+	  "kind":"agreement",
+	  "content_tags":["purchase agreement","property transfer","escrow closing"],
+	  "role_tags":["reference"],
+	  "questions":[
+	    {"question":"What sum does the buyer agree to purchase the parcel for?",
+	     "refs":[{"page":1,"ord":0,"quote":"for the sum stated in Section 2"}]},
+	    {"question":"When must the buyer close on the purchase?",
+	     "refs":[{"page":1,"ord":0,"quote":"closing on or before July 1, 2021"}]},
+	    {"question":"What does the escrow agent hold?",
+	     "refs":[{"page":9,"ord":0,"quote":"the escrow agent holds the earnest money"}]}
+	  ]}`
+	c := &identityChatter{replies: []string{answer}}
+	id, err := NewIdentifier(c, "test-model").Identify(context.Background(), IdentityAsk{Text: psaText})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(c.prompts[0], `"questions"`) {
+		t.Error("the full identity ask does not ask for questions")
+	}
+	if len(id.Questions) != 3 {
+		t.Fatalf("questions = %+v, want the three the model returned", id.Questions)
+	}
+
+	s := storeWithDoc(t)
+	ctx := context.Background()
+	if err := s.SetDocumentIdentity(ctx, "/corpus/0428_001.pdf", id); err != nil {
+		t.Fatal(err)
+	}
+	rows := questionFragmentRows(t, s)
+	if len(rows) != 2 {
+		t.Fatalf("question fragments = %d, want 2 (the ref to a fragment that does not exist must drop its question): %+v", len(rows), rows)
+	}
+	for _, r := range rows {
+		if r.Page != 0 || r.Ord != 0 {
+			t.Errorf("question fragment at page %d ord %d, want page 0 (no page of the document)", r.Page, r.Ord)
+		}
+		if !strings.Contains(r.Text, "NOT the document's own words") || !strings.HasSuffix(strings.TrimSpace(r.Text), "?") {
+			t.Errorf("question fragment is not marked machine-written: %q", r.Text)
+		}
+		if strings.Contains(r.Text, "Section 2") || strings.Contains(r.Text, "July 1, 2021") {
+			t.Errorf("a quoted ref leaked into the searchable text: %q", r.Text)
+		}
+	}
+	hits, err := s.Search("When must the buyer close", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawQuestion bool
+	for _, h := range hits {
+		if h.Origin == fragOriginQuestion {
+			sawQuestion = true
+			if !h.IsDescription() {
+				t.Error("a question hit does not read as a description")
+			}
+			if strings.Contains(h.Text, "When must the buyer close on the purchase?") {
+				if len(h.Refs) != 1 || h.Refs[0] != (QuestionRef{Page: 1, Ord: 0, Quote: "closing on or before July 1, 2021"}) {
+					t.Errorf("question hit Refs = %+v, want the validated ref stored on the fragment row", h.Refs)
+				}
+			}
+		}
+	}
+	if !sawQuestion {
+		t.Errorf("no question hit for a question-worded query: %+v", hits)
+	}
+	s2 := storeWithDoc(t)
+	if err := s2.SetDocumentIdentity(ctx, "/corpus/0428_001.pdf", machineIdentity()); err != nil {
+		t.Fatal(err)
+	}
+	if rows := questionFragmentRows(t, s2); len(rows) != 0 {
+		t.Errorf("question fragments = %d, want 0 for an identity without questions", len(rows))
+	}
+}
+
+func TestIdentityRegenerationReplacesQuestionFragments(t *testing.T) {
+	s := storeWithDoc(t)
+	ctx := context.Background()
+	path := "/corpus/0428_001.pdf"
+	old := questionIdentity(AnsweredQuestion{
+		Question: "What instrument is this?",
+		Refs:     []QuestionRef{{Page: 1, Ord: 0, Quote: "PURCHASE AND SALE AGREEMENT"}},
+	})
+	if err := s.SetDocumentIdentity(ctx, path, old); err != nil {
+		t.Fatal(err)
+	}
+	if rows := questionFragmentRows(t, s); len(rows) != 1 {
+		t.Fatalf("first run: question fragments = %d, want 1", len(rows))
+	}
+
+	var docID int64
+	if err := s.db.QueryRow(`SELECT id FROM documents WHERE path=?`, path).Scan(&docID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM fragments WHERE doc_id=? AND origin=''`, docID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO fragments(doc_id, page, ord, text, start_off, end_off, page_spans, origin)
+		VALUES(?, 1, 0, 'A lease for the warehouse, rent due on the first of each month.', 0, 0, '', '')`, docID); err != nil {
+		t.Fatal(err)
+	}
+	regenerated := questionIdentity(
+		AnsweredQuestion{Question: "When is rent due under the lease?",
+			Refs: []QuestionRef{{Page: 1, Ord: 0, Quote: "rent due on the first"}}},
+		AnsweredQuestion{Question: "What instrument is this?",
+			Refs: []QuestionRef{{Page: 1, Ord: 0, Quote: "PURCHASE AND SALE AGREEMENT"}}},
+	)
+	if err := s.SetDocumentIdentity(ctx, path, regenerated); err != nil {
+		t.Fatal(err)
+	}
+	rows := questionFragmentRows(t, s)
+	if len(rows) != 1 || !strings.Contains(rows[0].Text, "When is rent due under the lease?") {
+		t.Fatalf("regeneration: question fragments = %+v, want only the lease question built from the current fragment", rows)
+	}
+}

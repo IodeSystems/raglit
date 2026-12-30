@@ -74,8 +74,27 @@ type DocIdentity struct {
 	// transcript that changes underneath it can be detected. See
 	// documents.gen_text_hash.
 	TextHash string `json:"text_hash,omitempty"`
+	// Questions are the questions this document answers, generated in the
+	// same full identity ask as the caption (see AnsweredQuestion). Only a
+	// full ask fills them; a tags-only job, a person's correction and a
+	// supplied identity leave them nil, which writeIdentity reads as
+	// "leave the question fragments already indexed alone". A full ask
+	// that returns no questions field still clears them: questionsSet
+	// records that the ask ran, so a regeneration that finds nothing to
+	// ask replaces the old questions with none rather than keeping stale
+	// ones.
+	Questions []AnsweredQuestion `json:"questions,omitempty"`
+	// questionsSet reports whether a full identity ask produced this
+	// value (see Questions). Unexported: it is a fact about the ask, not
+	// about the document.
+	questionsSet bool
 }
 
+// AnsweredQuestion and QuestionRef are defined with the question
+// attest producer (question_attest.go) and the fragments.refs column
+// (store.go): the generation ask fills Question and Refs and leaves
+// Answer to the producer, which rules on question+answer units.
+//
 // IdentityTextHash fingerprints the text a caption is written from. Content
 // only — the same words in the same order hash the same however they were
 // fragmented, so a re-fragmentation that changes no words does not read as a
@@ -105,6 +124,23 @@ const (
 	// fragOriginIdentity marks the one fragment per document that holds the
 	// generated caption + summary. See the schema note on fragments.origin.
 	fragOriginIdentity = "identity"
+	// fragOriginQuestion is defined in store.go, with QuestionRef.
+)
+
+const (
+	// identityMaxQuestions bounds the question list one identity ask may
+	// return. A document answers many questions; indexing all of them is
+	// a paraphrase farm, and the ones worth indexing are the ones a
+	// searcher would actually ask.
+	identityMaxQuestions = 8
+	// identityMaxQuestionRefs bounds the references per question.
+	identityMaxQuestionRefs = 4
+	// identityMaxQuestionChars bounds one question to a question.
+	identityMaxQuestionChars = 300
+	// identityMaxQuoteChars bounds one quoted span to a justification —
+	// one or two sentences, enough to verify, short enough to stay out
+	// of the way.
+	identityMaxQuoteChars = 400
 )
 
 // The kind vocabularies live in captionprofile.go, one closed list per
@@ -319,6 +355,28 @@ func identityToolDef(prof *captionProfile) llm.ToolDef {
 			"kind":         map[string]any{"type": "string", "enum": prof.kindNames()},
 			"content_tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 3, "maxItems": 5},
 			"role_tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": identityRoleKinds}, "minItems": 1, "maxItems": 3},
+			"questions": map[string]any{
+				"type": "array", "maxItems": identityMaxQuestions,
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"question": map[string]any{"type": "string"},
+						"refs": map[string]any{
+							"type": "array", "minItems": 1, "maxItems": identityMaxQuestionRefs,
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"page":  map[string]any{"type": "integer"},
+									"ord":   map[string]any{"type": "integer"},
+									"quote": map[string]any{"type": "string"},
+								},
+								"required": []string{"page", "ord", "quote"},
+							},
+						},
+					},
+					"required": []string{"question", "refs"},
+				},
+			},
 		},
 		"required": []string{"name", "summary", "kind", "content_tags", "role_tags"},
 	}
@@ -451,6 +509,12 @@ func (id *Identifier) Identify(ctx context.Context, ask IdentityAsk) (DocIdentit
 			if d.DocType, err = normalizeDocType(d.DocType, names); err != nil {
 				return err
 			}
+			// This was a full ask, so the question list is this ask's to
+			// decide — including deciding it empty. Without the flag, an
+			// answer that omits "questions" would be indistinguishable
+			// from a tags-only write and old question fragments would
+			// survive a regeneration that found nothing to ask.
+			d.questionsSet = true
 			got = d
 			return nil
 		})
@@ -710,7 +774,7 @@ func (id *Identifier) explainCap(err error) error {
 }
 
 // identityJSONShape is the shape quoted back at the model on a retry.
-const identityJSONShape = `{"name":"...","summary":"...","kind":"...","content_tags":["..."],"role_tags":["..."]}`
+const identityJSONShape = `{"name":"...","summary":"...","kind":"...","content_tags":["..."],"role_tags":["..."],"questions":[{"question":"...","refs":[{"page":1,"ord":0,"quote":"..."}]}]}`
 
 // identityTagsJSONShape is the same, for the tags-only ask.
 const identityTagsJSONShape = `{"content_tags":["..."],"role_tags":["..."]}`
@@ -798,6 +862,16 @@ func identityPromptFor(prof *captionProfile) string {
 
 ` + tagFieldsFor(prof) + `
 
+- "questions": 1 to 8 questions this document ANSWERS, each derived from
+  the document itself — never a question it merely raises, and never one
+  the answer to would need another document. Each question carries 1 to
+  4 "refs" into the document: "page" and "ord" of a fragment that
+  answers it, and a "quote" copied verbatim (one or two sentences) from
+  that fragment so the reference can be checked. A question with no
+  fragment that answers it does not belong in the list.
+  The questions are regenerated from the document on every run, so ask
+  only what the document in front of you answers.
+
 Describe only what it says. Do not infer a purpose it does not state, and do
 not carry over an assumption from how it is titled.`
 }
@@ -849,7 +923,59 @@ func validateIdentity(d DocIdentity, prof *captionProfile) (DocIdentity, error) 
 		return d, err
 	}
 	d.ContentTags, d.RoleTags = ct, rt
+	if d.Questions, err = validateQuestions(d.Questions); err != nil {
+		return d, err
+	}
 	return d, nil
+}
+
+// validateQuestions enforces the shape the schema cannot: a question is a
+// question (ends in "?"), is not a summary wearing a question mark, and
+// carries at least one reference with a quoted span. Whether a reference
+// actually lands on a current fragment of the document is writeIdentity's
+// check, the one point that can see the fragments — a reference that does
+// not resolve drops its question there, never a freestanding one.
+func validateQuestions(qs []AnsweredQuestion) ([]AnsweredQuestion, error) {
+	if qs == nil {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	var out []AnsweredQuestion
+	for _, q := range qs {
+		q.Question = strings.Join(strings.Fields(strings.TrimSpace(q.Question)), " ")
+		if q.Question == "" || len(q.Question) > identityMaxQuestionChars || !strings.HasSuffix(q.Question, "?") {
+			return nil, fmt.Errorf("\"questions\" entries must be questions ending in \"?\", under %d characters; got %q",
+				identityMaxQuestionChars, q.Question)
+		}
+		if seen[strings.ToLower(q.Question)] {
+			continue
+		}
+		var refs []QuestionRef
+		seenRef := map[QuestionRef]bool{}
+		for _, r := range q.Refs {
+			r.Quote = strings.Join(strings.Fields(strings.TrimSpace(r.Quote)), " ")
+			if r.Page < 0 || r.Ord < 0 || r.Quote == "" || len(r.Quote) > identityMaxQuoteChars {
+				return nil, fmt.Errorf("\"questions\" refs need page and ord and a quoted span under %d characters; got %+v",
+					identityMaxQuoteChars, r)
+			}
+			if !seenRef[r] {
+				seenRef[r] = true
+				refs = append(refs, r)
+			}
+			if len(refs) >= identityMaxQuestionRefs {
+				break
+			}
+		}
+		if len(refs) == 0 {
+			return nil, fmt.Errorf("\"questions\" entry %q has no usable ref — a question is derived from a fragment that answers it", q.Question)
+		}
+		seen[strings.ToLower(q.Question)] = true
+		out = append(out, AnsweredQuestion{Question: q.Question, Answer: strings.TrimSpace(q.Answer), Refs: refs})
+		if len(out) >= identityMaxQuestions {
+			break
+		}
+	}
+	return out, nil
 }
 
 // validateTags enforces the tag shapes: 3–5 short content phrases, 1–3 roles
@@ -1114,12 +1240,115 @@ func writeIdentity(ctx context.Context, tx dbExecer, docID int64, d DocIdentity)
 		 VALUES(?, 0, 0, ?, 0, 0, '', ?)`, docID, text, fragOriginIdentity); err != nil {
 		return fmt.Errorf("raglit: index identity: %w", err)
 	}
+	if err := writeQuestionFragments(ctx, tx, docID, d); err != nil {
+		return err
+	}
 	return nil
+}
+
+// writeQuestionFragments replaces the document's question fragments with
+// the questions this identity run generated. It runs only for a write
+// that decides the question list (a full identity ask, or a caller that
+// supplied one): a tags-only write, a person's correction or a supplied
+// identity carries Questions == nil and leaves the indexed questions
+// alone.
+//
+// The replacement is built from the fragments that exist NOW. A ref is
+// kept only if a current, non-generated fragment sits at its page/ord
+// and carries the quoted span; a question left with no resolving ref is
+// not indexed at all. That is what makes a question non-freestanding
+// and regeneration self-cleaning: a fragment deleted or re-read takes
+// its questions with it, and a summary that no longer matches the
+// document cannot keep its questions alive.
+//
+// Page 0, not embedded — the same discipline as the identity fragment:
+// a question is a machine's paraphrase of what the document answers,
+// ranked lexically with the document's own words, never quoted as them.
+func writeQuestionFragments(ctx context.Context, tx dbExecer, docID int64, d DocIdentity) error {
+	if d.Questions == nil && !d.questionsSet {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM fragments WHERE doc_id=? AND origin=?`, docID, fragOriginQuestion); err != nil {
+		return err
+	}
+	if len(d.Questions) == 0 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT page, ord, text FROM fragments
+		  WHERE doc_id=? AND origin NOT IN (?,?,?)
+		  ORDER BY page, ord`, docID, fragOriginIdentity, fragOriginFields, fragOriginQuestion)
+	if err != nil {
+		return err
+	}
+	own := map[[2]int]string{}
+	for rows.Next() {
+		var page, ord int
+		var text string
+		if err := rows.Scan(&page, &ord, &text); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, ok := own[[2]int{page, ord}]; !ok {
+			own[[2]int{page, ord}] = text
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, q := range d.Questions {
+		var refs []QuestionRef
+		for _, r := range q.Refs {
+			text, ok := own[[2]int{r.Page, r.Ord}]
+			if !ok || !quoteInFragment(r.Quote, text) {
+				continue
+			}
+			refs = append(refs, r)
+		}
+		if len(refs) == 0 {
+			continue
+		}
+		refsJSON, err := marshalQuestionRefs(refs)
+		if err != nil {
+			return fmt.Errorf("raglit: index question: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO fragments(doc_id, page, ord, text, start_off, end_off, page_spans, origin, refs)
+			 VALUES(?, 0, 0, ?, 0, 0, '', ?, ?)`, docID, questionFragmentText(q, d.Model), fragOriginQuestion, refsJSON); err != nil {
+			return fmt.Errorf("raglit: index question: %w", err)
+		}
+	}
+	return nil
+}
+
+// quoteInFragment reports whether the quoted span appears in the
+// fragment's text, whitespace- and case-insensitively — a quote is a
+// justification for a human to verify, not a byte-exact hash, and a
+// fragment re-wrapped on re-ingest must not orphan its questions.
+func quoteInFragment(quote, text string) bool {
+	return strings.Contains(strings.ToLower(strings.Join(strings.Fields(text), " ")),
+		strings.ToLower(strings.Join(strings.Fields(quote), " ")))
+}
+
+// questionFragmentText is what gets INDEXED for one question: the
+// question itself, under a line saying what it is. The refs are not in
+// the text — they belong on the fragment row, and searchable text must
+// not carry a quoted span twice.
+func questionFragmentText(q AnsweredQuestion, model string) string {
+	who := "generated by " + model
+	if strings.TrimSpace(model) == "" {
+		who = "generated"
+	}
+	return fmt.Sprintf("[generated question — %s; NOT the document's own words]\n%s", who, q.Question)
 }
 
 // dbExecer is the sliver of *sql.Tx / *sql.DB that writeIdentity needs.
 type dbExecer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 // IdentityText is the text a caption is written from: the reading IN FORCE for
