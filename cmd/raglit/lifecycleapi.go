@@ -43,8 +43,9 @@ func registerLifecycleOps(api huma.API, g *gat.Gateway, reg *raglit.Registry, po
 }
 
 type createIndexIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		Hint           string `json:"hint,omitempty"`
 		CaptionProfile string `json:"caption_profile,omitempty" doc:"legal, docs, or empty for the corpus's shape"`
 	}
@@ -52,7 +53,11 @@ type createIndexIn struct {
 
 func createIndexOp(reg *raglit.Registry) func(context.Context, *createIndexIn) (*okOut, error) {
 	return func(ctx context.Context, in *createIndexIn) (*okOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -161,12 +166,32 @@ type dirWatchesOut struct {
 	}
 }
 
-func listDirWatchesOp(reg *raglit.Registry, w *watcher) func(context.Context, *indexOnlyIn) (*dirWatchesOut, error) {
-	return func(ctx context.Context, in *indexOnlyIn) (*dirWatchesOut, error) {
+// dirWatchesIn is indexOnlyIn with project: the watch list is a filter on
+// one index, so project namespaces that filter like every other index here.
+type dirWatchesIn struct {
+	Project string `query:"project" doc:"project directory; when given, the index filter is namespaced from its config"`
+	Index   string `query:"index"`
+}
+
+func listDirWatchesOp(reg *raglit.Registry, w *watcher) func(context.Context, *dirWatchesIn) (*dirWatchesOut, error) {
+	return func(ctx context.Context, in *dirWatchesIn) (*dirWatchesOut, error) {
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		// Project with no index scopes the list to the project's indexes,
+		// not just its default: resolve gave "<ns>__default", so the scope
+		// is its "<ns>__" prefix.
+		projectPrefix := ""
+		if in.Index == "" && in.Project != "" {
+			projectPrefix = strings.TrimSuffix(index, nsSep+"default") + nsSep
+		}
 		out := &dirWatchesOut{}
 		out.Body.Watches = []dirWatch{}
 		for _, d := range w.Dirs() {
-			if (in.Index == "" || in.Index == d.Index) && reg.CanRead(ctx, d.Index) {
+			match := projectPrefix != "" && strings.HasPrefix(d.Index, projectPrefix) ||
+				projectPrefix == "" && (index == "" || index == d.Index)
+			if match && reg.CanRead(ctx, d.Index) {
 				out.Body.Watches = append(out.Body.Watches, d)
 			}
 		}
@@ -175,8 +200,9 @@ func listDirWatchesOp(reg *raglit.Registry, w *watcher) func(context.Context, *i
 }
 
 type addDirWatchIn struct {
-	Index string `query:"index"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Body    struct {
 		Dir string `json:"dir" required:"true" doc:"absolute directory on the daemon's host"`
 	}
 }
@@ -189,10 +215,14 @@ func addDirWatchOp(reg *raglit.Registry, w *watcher) func(context.Context, *addD
 		if !filepath.IsAbs(in.Body.Dir) {
 			return nil, huma.Error400BadRequest("dir must be absolute")
 		}
-		if _, err := writeIdx(ctx, reg, in.Index); err != nil {
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
 			return nil, err
 		}
-		if err := w.AddDir(raglit.NormalizeIndexName(in.Index), filepath.Clean(in.Body.Dir)); err != nil {
+		if _, err := writeIdx(ctx, reg, index); err != nil {
+			return nil, err
+		}
+		if err := w.AddDir(raglit.NormalizeIndexName(index), filepath.Clean(in.Body.Dir)); err != nil {
 			return nil, huma.Error500InternalServerError("watch", err)
 		}
 		out := &okOut{}
@@ -202,16 +232,21 @@ func addDirWatchOp(reg *raglit.Registry, w *watcher) func(context.Context, *addD
 }
 
 type removeDirWatchIn struct {
-	Index string `query:"index"`
-	Dir   string `query:"dir"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index"`
+	Dir     string `query:"dir"`
 }
 
 func removeDirWatchOp(reg *raglit.Registry, w *watcher) func(context.Context, *removeDirWatchIn) (*okOut, error) {
 	return func(ctx context.Context, in *removeDirWatchIn) (*okOut, error) {
-		if _, err := writeIdx(ctx, reg, in.Index); err != nil {
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
 			return nil, err
 		}
-		if err := w.RemoveDir(raglit.NormalizeIndexName(in.Index), filepath.Clean(in.Dir)); err != nil {
+		if _, err := writeIdx(ctx, reg, index); err != nil {
+			return nil, err
+		}
+		if err := w.RemoveDir(raglit.NormalizeIndexName(index), filepath.Clean(in.Dir)); err != nil {
 			return nil, huma.Error404NotFound(err.Error())
 		}
 		out := &okOut{}

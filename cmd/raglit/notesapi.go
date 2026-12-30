@@ -15,8 +15,9 @@ import (
 // only the wire.
 
 type notesIn struct {
-	Index string `query:"index" doc:"index name (default: the default index)"`
-	Path  string `query:"path" required:"true" doc:"document path as indexed"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index" doc:"index name (default: the default index)"`
+	Path    string `query:"path" required:"true" doc:"document path as indexed"`
 }
 
 type notesOut struct {
@@ -27,7 +28,11 @@ type notesOut struct {
 
 func listNotesOp(reg *raglit.Registry) func(context.Context, *notesIn) (*notesOut, error) {
 	return func(ctx context.Context, in *notesIn) (*notesOut, error) {
-		st, err := readIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := readIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -42,9 +47,10 @@ func listNotesOp(reg *raglit.Registry) func(context.Context, *notesIn) (*notesOu
 }
 
 type addNoteIn struct {
-	Index string `query:"index" doc:"index name (default: the default index)"`
-	Path  string `query:"path" required:"true" doc:"document path as indexed"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index" doc:"index name (default: the default index)"`
+	Path    string `query:"path" required:"true" doc:"document path as indexed"`
+	Body    struct {
 		Body string `json:"body" required:"true" doc:"the note"`
 		// Author is self-declared and deliberately not taken from a session, for
 		// the reason attest gives about rulings: whoever holds the link may not
@@ -59,7 +65,11 @@ type addNoteOut struct{ Body raglit.Note }
 
 func addNoteOp(reg *raglit.Registry) func(context.Context, *addNoteIn) (*addNoteOut, error) {
 	return func(ctx context.Context, in *addNoteIn) (*addNoteOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -78,8 +88,9 @@ func addNoteOp(reg *raglit.Registry) func(context.Context, *addNoteIn) (*addNote
 }
 
 type deleteNoteIn struct {
-	Index string `query:"index" doc:"index name (default: the default index)"`
-	ID    int64  `query:"id" required:"true" doc:"note id"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index" doc:"index name (default: the default index)"`
+	ID      int64  `query:"id" required:"true" doc:"note id"`
 }
 
 type deleteNoteOut struct {
@@ -93,7 +104,11 @@ type deleteNoteOut struct {
 // operation needing a different verb is a papercut with nothing behind it.
 func deleteNoteOp(reg *raglit.Registry) func(context.Context, *deleteNoteIn) (*deleteNoteOut, error) {
 	return func(ctx context.Context, in *deleteNoteIn) (*deleteNoteOut, error) {
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}

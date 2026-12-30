@@ -18,8 +18,9 @@ import (
 const uploadMaxBytes = 64 << 20
 
 type uploadIn struct {
-	Index string `query:"index" doc:"index name (default: the default index)"`
-	Body  struct {
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index" doc:"index name (default: the default index)"`
+	Body    struct {
 		Name string `json:"name" required:"true" doc:"relative, slash-separated name; the document's identity in this index"`
 		// Exactly one of Text or Data.
 		Text  string `json:"text,omitempty" doc:"document content as text"`
@@ -63,7 +64,11 @@ func uploadOp(reg *raglit.Registry) func(context.Context, *uploadIn) (*uploadOut
 		default:
 			return nil, huma.Error400BadRequest("text or data is required")
 		}
-		st, err := writeIdx(ctx, reg, in.Index)
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
@@ -82,7 +87,7 @@ func uploadOp(reg *raglit.Registry) func(context.Context, *uploadIn) (*uploadOut
 			return nil, huma.Error500InternalServerError("enqueue", err)
 		}
 		out := &uploadOut{}
-		out.Body.Index, out.Body.Path, out.Body.JobID = defaultIndexName(in.Index), raglit.UploadURL(path), id
+		out.Body.Index, out.Body.Path, out.Body.JobID = defaultIndexName(index), raglit.UploadURL(path), id
 		return out, nil
 	}
 }

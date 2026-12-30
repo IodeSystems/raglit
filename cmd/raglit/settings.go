@@ -377,6 +377,7 @@ func listModelsOp(reg *raglit.Registry, home raglit.Home) func(context.Context, 
 }
 
 type reembedImpactIn struct {
+	Project    string `query:"project" doc:"project directory; when given, only that project's indexes are counted"`
 	EmbedModel string `query:"embed_model" doc:"the embed model a save would set"`
 }
 
@@ -398,7 +399,21 @@ func reembedImpactOp(reg *raglit.Registry) func(context.Context, *reembedImpactI
 		if in.EmbedModel == "" {
 			return out, nil
 		}
+		// Project scopes the global count to that project's indexes. The
+		// helper's 400 for an unresolvable project is the contract; its
+		// "<ns>__default" result yields the "<ns>__" prefix to filter on.
+		prefix := ""
+		if in.Project != "" {
+			resolved, err := resolveIndexFromProject(ctx, reg, "", in.Project)
+			if err != nil {
+				return nil, err
+			}
+			prefix = strings.TrimSuffix(resolved, nsSep+"default") + nsSep
+		}
 		for _, name := range reg.Names() {
+			if prefix != "" && !strings.HasPrefix(name, prefix) {
+				continue
+			}
 			st, err := reg.Get(name)
 			if err != nil {
 				continue

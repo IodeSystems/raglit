@@ -329,7 +329,8 @@ func sweepIndex(st *raglit.Store, root string) (sweepResult, error) {
 }
 
 type attestSweepIn struct {
-	Index string `query:"index" doc:"index to sweep; required"`
+	Project string `query:"project" doc:"project directory; when given, the index is namespaced from its config"`
+	Index   string `query:"index" doc:"index to sweep; required"`
 }
 
 type attestSweepOut struct{ Body sweepResult }
@@ -337,10 +338,14 @@ type attestSweepOut struct{ Body sweepResult }
 // attestSweepOp writes readings across an index so its documents can be reviewed.
 func attestWriteReadingsOp(reg *raglit.Registry) func(context.Context, *attestSweepIn) (*attestSweepOut, error) {
 	return func(ctx context.Context, in *attestSweepIn) (*attestSweepOut, error) {
-		if in.Index == "" {
+		index, err := resolveIndexFromProject(ctx, reg, in.Index, in.Project)
+		if err != nil {
+			return nil, err
+		}
+		if index == "" {
 			return nil, huma.Error400BadRequest("index is required")
 		}
-		st, err := writeIdx(ctx, reg, in.Index)
+		st, err := writeIdx(ctx, reg, index)
 		if err != nil {
 			return nil, err
 		}
