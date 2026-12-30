@@ -53,6 +53,7 @@ package raglit
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -572,6 +573,10 @@ func migrate(db *sql.DB) error {
 		// The key vector reuse looks up (R12a, reuse.go). Backfilled below with
 		// the content ids.
 		{"fragments", "text_key", "TEXT NOT NULL DEFAULT ''"},
+		// References for origin='question' fragments (see schema.sql). An
+		// index that predates the column has no question fragments, which
+		// is what '' says.
+		{"fragments", "refs", "TEXT NOT NULL DEFAULT ''"},
 		// LLM token spend of the finished run (tokentally.go). 0/0 means "no
 		// usage reported", which the savings report reports as a proxy estimate;
 		// token_estimated=1 marks a count that was partly estimated.
@@ -988,6 +993,48 @@ func (s *Store) ingestPDF(ctx context.Context, sg *Segmenter, ocr *OCR, docPath,
 	return s.ingestUnits(ctx, sg, ocr, docPath, title, units, fc, sl)
 }
 
+// QuestionRef is one reference from an origin='question' fragment to the
+// document fragment that answers it: page/ord locate the fragment, and
+// Quote (optional) is a short span quoted from it so a person can check the
+// reference against the page. Stored as JSON in fragments.refs, never in
+// the fragment's searchable text.
+type QuestionRef struct {
+	Page  int    `json:"page"`
+	Ord   int    `json:"ord"`
+	Quote string `json:"quote,omitempty"`
+}
+
+// fragOriginQuestion marks a fragment holding a generated question the
+// document answers. Like origin='identity', it is machine-written: ranked
+// with the document's own text, never reassembled into it.
+const fragOriginQuestion = "question"
+
+// marshalQuestionRefs encodes refs for the fragments.refs column; an empty
+// set encodes as ” (the column's default for every non-question fragment).
+func marshalQuestionRefs(refs []QuestionRef) (string, error) {
+	if len(refs) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(refs)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// parseQuestionRefs decodes fragments.refs; ” (and malformed JSON) yields
+// nil, so a plain fragment simply has no Refs.
+func parseQuestionRefs(s string) []QuestionRef {
+	if s == "" {
+		return nil
+	}
+	var refs []QuestionRef
+	if err := json.Unmarshal([]byte(s), &refs); err != nil {
+		return nil
+	}
+	return refs
+}
+
 // Hit is one BM25-ranked fragment. Score is normalized so HIGHER is better
 // (the opposite of SQLite's raw bm25(), which returns more-negative for better
 // matches) — matching agentkit's DocHit.Score convention.
@@ -1019,6 +1066,10 @@ type Hit struct {
 	// But they are a machine's words, so every renderer says so and nothing
 	// quotes from them.
 	Origin string
+	// Refs are the references an origin='question' fragment carries to the
+	// document fragments it is answered from (see QuestionRef). Nil for
+	// every other fragment.
+	Refs []QuestionRef
 	// Trust is how far the text of this hit can be relied on, and about WHAT.
 	// Nil when nothing is recorded about how the document was read, which is not
 	// a claim of reliability — see HitTrust.
@@ -1167,7 +1218,7 @@ func (s *Store) searchLocal(query string, f SearchFilter, limit int) ([]Hit, err
 	args := append([]any{match}, pargs...)
 	args = append(args, limit)
 	rows, err := s.db.Query(
-		`SELECT f.id, d.path, d.title, f.page, f.ord, f.text, f.page_spans, f.origin, f.start_line, f.end_line, f.symbol, f.content_id, `+fromFileSQL+`, bm25(fragments_fts) AS score
+		`SELECT f.id, d.path, d.title, f.page, f.ord, f.text, f.page_spans, f.origin, f.start_line, f.end_line, f.symbol, f.content_id, f.refs, `+fromFileSQL+`, bm25(fragments_fts) AS score
 		 FROM fragments_fts
 		 JOIN fragments f ON f.id = fragments_fts.rowid
 		 JOIN documents d ON d.id = f.doc_id
@@ -1182,11 +1233,12 @@ func (s *Store) searchLocal(query string, f SearchFilter, limit int) ([]Hit, err
 	for rows.Next() {
 		var h Hit
 		var bm25 float64
-		var spans string
+		var spans, refsStr string
 		if err := rows.Scan(&h.ID, &h.Path, &h.Title, &h.Page, &h.Ord, &h.Text, &spans, &h.Origin,
-			&h.StartLine, &h.EndLine, &h.Symbol, &h.ContentID, &h.fromFile, &bm25); err != nil {
+			&h.StartLine, &h.EndLine, &h.Symbol, &h.ContentID, &refsStr, &h.fromFile, &bm25); err != nil {
 			return nil, err
 		}
+		h.Refs = parseQuestionRefs(refsStr)
 		// A fragment can cross page boundaries; f.page is only where it started.
 		// Resolve the page the match is actually on — see hitpage.go.
 		h.Page = HitPage(h.Page, spans, h.Text, query)
@@ -1273,7 +1325,7 @@ func (s *Store) vecSearchLocal(qv []float32, query string, f SearchFilter, limit
 		where = " WHERE " + pred
 	}
 	rows, err := s.db.Query(
-		`SELECT f.id, d.path, d.title, f.page, f.ord, f.text, f.page_spans, f.origin, f.start_line, f.end_line, f.symbol, f.content_id, `+fromFileSQL+`, fv.vec
+		`SELECT f.id, d.path, d.title, f.page, f.ord, f.text, f.page_spans, f.origin, f.start_line, f.end_line, f.symbol, f.content_id, f.refs, `+fromFileSQL+`, fv.vec
 		 FROM fragment_vectors fv
 		 JOIN fragments f ON f.id = fv.fragment_id
 		 JOIN documents d ON d.id = f.doc_id`+where, pargs...)
@@ -1285,11 +1337,12 @@ func (s *Store) vecSearchLocal(qv []float32, query string, f SearchFilter, limit
 	for rows.Next() {
 		var h Hit
 		var blob []byte
-		var spans string
+		var spans, refsStr string
 		if err := rows.Scan(&h.ID, &h.Path, &h.Title, &h.Page, &h.Ord, &h.Text, &spans, &h.Origin,
-			&h.StartLine, &h.EndLine, &h.Symbol, &h.ContentID, &h.fromFile, &blob); err != nil {
+			&h.StartLine, &h.EndLine, &h.Symbol, &h.ContentID, &refsStr, &h.fromFile, &blob); err != nil {
 			return nil, err
 		}
+		h.Refs = parseQuestionRefs(refsStr)
 		// A vector hit has no literal terms to locate, so this usually falls back
 		// to the fragment's start page. It is wired anyway: a semantic query whose
 		// words DO appear gets the right page, and the two search paths must not

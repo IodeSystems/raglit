@@ -123,7 +123,15 @@ CREATE TABLE IF NOT EXISTS fragments (
   -- TruePages, the transcription export, the pool) filters it out. Adding
   -- generated text to `fragments` without this column would put a machine's
   -- words inside the document's text with nothing able to tell them apart.
-  origin TEXT NOT NULL DEFAULT ''
+  origin TEXT NOT NULL DEFAULT '',
+  -- References for origin='question' fragments: a JSON array of
+  -- {"page":N,"ord":N,"quote":"..."} locating the document fragments the
+  -- question is answered from. Empty ('') for every other fragment. Held
+  -- here, NOT in `text`, so the FTS triggers (which index only `text`) never
+  -- make a quoted span searchable: the question is findable by its own
+  -- words, and the evidence it cites is not double-counted as the
+  -- document's words.
+  refs TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS fragments_doc ON fragments(doc_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS fragments_fts USING fts5(

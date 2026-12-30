@@ -203,9 +203,9 @@ const (
 	// the transcription and the descriptions that ARE its content — excluding
 	// the fragments that are about it. Unqualified column, for a query with one
 	// table.
-	SQLOwnWords = `origin NOT IN ('identity', 'fields')`
+	SQLOwnWords = `origin NOT IN ('identity', 'fields', 'question')`
 	// SQLOwnWordsF is the same, qualified for a query that joins `fragments f`.
-	SQLOwnWordsF = `f.origin NOT IN ('identity', 'fields')`
+	SQLOwnWordsF = `f.origin NOT IN ('identity', 'fields', 'question')`
 )
 
 // describedPageThreshold is how much of a page must be description before the
