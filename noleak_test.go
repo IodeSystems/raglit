@@ -383,6 +383,56 @@ func TestGuidanceNamesTheCheckForTheTouchedSurface(t *testing.T) {
 	}
 }
 
+// TestGuidanceNamesTheDeveloperTestEntryPoint — the guidance must name
+// cmd/t as the developer test entry point, and must not present it as
+// the gate.
+//
+// The gap this pins: cmd/t landed with `list` and `run` verbs, but
+// nothing in the tree told a developer it existed, so the entry point
+// was invisible. The rule in CLAUDE.md is the fix; this test is the
+// pin, in the same tracked-file-content pattern as
+// TestGuidanceNamesTheCheckForTheTouchedSurface: if the rule text goes,
+// the build goes.
+func TestGuidanceNamesTheDeveloperTestEntryPoint(t *testing.T) {
+	b, err := os.ReadFile("CLAUDE.md")
+	if err != nil {
+		t.Fatalf("reading CLAUDE.md: %v", err)
+	}
+	guidance := string(b)
+
+	// The positive half: the rule names both invocations, what each one
+	// does, that cmd/t is not the gate, and that the declared check
+	// stays `go test ./...`.
+	for _, want := range []string{
+		"go run ./cmd/t list",
+		"go run ./cmd/t run",
+		"every test name",
+		"one result line per test",
+		"`cmd/t` is not the gate",
+		"declared check stays `go test ./...`",
+	} {
+		if !strings.Contains(guidance, want) {
+			t.Errorf("CLAUDE.md no longer names %q — the developer test entry point guidance is gone", want)
+		}
+	}
+
+	// The absence half: cmd/t must not be offered as the gate. Any line
+	// mentioning both cmd/t and the gate must deny it, not offer it.
+	for i, line := range strings.Split(guidance, "\n") {
+		if strings.Contains(line, "cmd/t") && strings.Contains(strings.ToLower(line), "gate") &&
+			!strings.Contains(strings.ToLower(line), "not") {
+			t.Errorf("CLAUDE.md line %d pairs cmd/t with the gate without denying it:\n    %s",
+				i+1, strings.TrimSpace(line))
+		}
+	}
+
+	// The coupling: the entry point the guidance names must exist, so
+	// the guidance cannot point at a command that no longer runs.
+	if _, err := os.Stat(filepath.Join("cmd", "t", "main.go")); err != nil {
+		t.Errorf("CLAUDE.md names cmd/t as the developer test entry point, but cmd/t/main.go is not present: %v", err)
+	}
+}
+
 // TestClaudeMDNamesTheTrackedFileRule — the guidance must direct base-state
 // verification of tracked files through git ls-files, never a content grep.
 //

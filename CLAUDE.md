@@ -38,6 +38,13 @@ same install. `.github/workflows/ci.yml` runs the pair in that order.
 `TestGuidanceNamesTheCheckForTheTouchedSurface` in `noleak_test.go` pins this
 rule; removing the text fails the build.
 
+The developer test entry point is `cmd/t`: `go run ./cmd/t list` lists
+every test name in the repository and runs none, and `go run ./cmd/t run`
+runs the whole suite with one result line per test. `cmd/t` is not the gate;
+the declared check stays `go test ./...`.
+`TestGuidanceNamesTheDeveloperTestEntryPoint` in `noleak_test.go` pins
+this rule; removing the text fails the build.
+
 ## Tracked files at base
 
 When a plan or task verifies the base-state of tracked files — what is
