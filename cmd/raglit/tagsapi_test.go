@@ -16,6 +16,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/iodesystems/raglit"
+	"github.com/iodesystems/raglit/internal/testlong"
 )
 
 // taggedDocsCorpus builds a scoped-registry index with documents carrying the
@@ -205,8 +206,14 @@ func TestMergeTagsRoute_RecordsTheRulingInTheTrail(t *testing.T) {
 // so the trail entry exists when the client times out. In apply-first code,
 // MergeTags blocks first and RecordTagMerge is never reached — no trail entry.
 func TestMergeTagsRoute_TrailFirst_RecordsBeforeApply(t *testing.T) {
+	// Building the tagged corpus and daemon is slow under parallel
+	// landing load even though it is fast idle; the merge request itself
+	// blocks on the held write lock until the client times out.
+	p := testlong.Declare(t, "builds a tagged corpus daemon and blocks a merge on the SQLite write lock", "phases")
+	p.Total(3)
 	root, reg, corpusRoot := taggedDocsCorpus(t)
 	srv, tok := startTagsAPI(t, reg, root)
+	p.Step(1)
 
 	// Acquire the SQLite write lock so MergeTags blocks on its first write.
 	// In WAL mode, reads (indexView, DocumentPathsCarryingTags, digestRowsLocal)
@@ -247,8 +254,10 @@ func TestMergeTagsRoute_TrailFirst_RecordsBeforeApply(t *testing.T) {
 		// block MergeTags (e.g. WAL mode allowed the write). The test cannot
 		// discriminate in this case; skip rather than false-fail.
 		resp.Body.Close()
+		p.Step(1)
 		t.Skip("server responded before timeout; write lock did not block MergeTags")
 	}
+	p.Step(1)
 
 	// The trail entry was recorded BEFORE the (blocked) merge was attempted.
 	// This is the discriminating assertion: in apply-first code, MergeTags
@@ -284,4 +293,5 @@ func TestMergeTagsRoute_TrailFirst_RecordsBeforeApply(t *testing.T) {
 	if len(merges[0].TagMerge.Documents) != 2 {
 		t.Errorf("documents in ruling: %v, want 2", merges[0].TagMerge.Documents)
 	}
+	p.Step(1)
 }

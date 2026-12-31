@@ -18,6 +18,7 @@ import (
 
 	"github.com/iodesystems/agentkit/ragnotify"
 	"github.com/iodesystems/raglit"
+	"github.com/iodesystems/raglit/internal/testlong"
 )
 
 // mcpTestDaemon is a scoped daemon with real auth and /mcp mounted, holding one
@@ -272,12 +273,18 @@ func TestResolveProject_RootIsReserved(t *testing.T) {
 }
 
 func TestMCPHTTP_CreateUploadForgetDrop(t *testing.T) {
+	// Starting the MCP test daemon and driving a create/upload/drop
+	// lifecycle over the wire is slow under parallel landing load even
+	// though it is fast idle.
+	p := testlong.Declare(t, "starts an MCP test daemon and drives a create/upload/drop lifecycle", "phases")
+	p.Total(4)
 	srv, admin := mcpTestDaemon(t)
 	_, key := mintProject(t, srv, admin, "acme", true)
 	c, err := mcpSession(t, srv.URL+"/mcp/acme", key)
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.Step(1)
 	if out, isErr := mcpCall(t, c, "manage_project", map[string]any{"action": "create", "index": "notes", "hint": "RO means repair order.", "caption_profile": "docs"}); isErr {
 		t.Fatalf("create: %s", out)
 	}
@@ -285,6 +292,7 @@ func TestMCPHTTP_CreateUploadForgetDrop(t *testing.T) {
 	if !strings.Contains(out, `"notes"`) {
 		t.Errorf("created index not listed: %s", out)
 	}
+	p.Step(1)
 	if out, isErr := mcpCall(t, c, "upload", map[string]any{"index": "notes", "name": "a/b.md", "text": "# B\nwalrus"}); isErr || !strings.Contains(out, "job_id") || !strings.Contains(out, `"index":"notes"`) {
 		t.Errorf("upload: err=%v %s", isErr, out)
 	}
@@ -294,6 +302,7 @@ func TestMCPHTTP_CreateUploadForgetDrop(t *testing.T) {
 	if out, isErr := mcpCall(t, c, "upload", map[string]any{"index": "other:secret", "name": "a.md", "text": "x"}); !isErr {
 		t.Errorf("uploaded into another project: %s", out)
 	}
+	p.Step(1)
 	if out, isErr := mcpCall(t, c, "manage_project", map[string]any{"action": "drop", "index": "notes"}); !isErr {
 		t.Errorf("drop without confirm: %s", out)
 	}
@@ -303,6 +312,7 @@ func TestMCPHTTP_CreateUploadForgetDrop(t *testing.T) {
 	if out, _ := mcpCall(t, c, "list_indexes", nil); strings.Contains(out, `"notes"`) {
 		t.Errorf("dropped index still listed: %s", out)
 	}
+	p.Step(1)
 }
 
 // A key watches and ingests where it was granted and nowhere else, however the

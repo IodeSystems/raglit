@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/iodesystems/raglit/internal/testlong"
 )
 
 func TestLocalBase(t *testing.T) {
@@ -23,11 +25,18 @@ func TestLocalBase(t *testing.T) {
 // login-admin asks the running daemon for its token file and builds the
 // /auth/admin URL with the token in the fragment.
 func TestServiceLoginAdmin_Print(t *testing.T) {
+	// Building the auth test daemon (OIDC issuer key, scoped registry,
+	// full handler) is slow under parallel landing load even though it
+	// is fast idle.
+	p := testlong.Declare(t, "builds an OIDC auth test daemon and serves a login URL", "phases")
+	p.Total(3)
 	srv, _ := authTestServer(t)
+	p.Step(1)
 	raw, err := os.ReadFile(adminTokenPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.Step(1)
 	r, w, _ := os.Pipe()
 	stdout := os.Stdout
 	os.Stdout = w
@@ -35,6 +44,7 @@ func TestServiceLoginAdmin_Print(t *testing.T) {
 	os.Stdout = stdout
 	w.Close()
 	out, _ := io.ReadAll(r)
+	p.Step(1)
 	if err != nil {
 		t.Fatal(err)
 	}
