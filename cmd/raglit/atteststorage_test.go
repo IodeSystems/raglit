@@ -268,7 +268,7 @@ func doSourceRequest(t *testing.T, method, u string, rangeHeader string) (int, h
 	return resp.StatusCode, resp.Header, string(b)
 }
 
-func TestWorkbenchSourceAnswersHEAD(t *testing.T) {
+func TestWorkbenchSourceHEADMatchesGET(t *testing.T) {
 	srv, corpusAsset, storageAsset := storageWorkbenchServer(t)
 	mounts := []struct {
 		name   string
