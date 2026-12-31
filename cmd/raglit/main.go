@@ -103,6 +103,17 @@ func resolveDaemon(flagVal string, homeOf func() raglit.Home) string {
 // and waits for it to work them. It used to index them in-process; the daemon
 // is the only worker now (USER 2026-10-30: always a daemon).
 func runIndex(args []string) error {
+	// --fresh belongs to ingest, not index. Intercept it before Parse:
+	// with ExitOnError pflag would exit 2 with a generic "unknown flag",
+	// which reads as a missing feature rather than a misplaced flag.
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--fresh" || strings.HasPrefix(a, "--fresh=") {
+			return fmt.Errorf("index: --fresh is an ingest flag (re-read even if unchanged) — use: raglit ingest --fresh")
+		}
+	}
 	fs := flag.NewFlagSet("index", flag.ExitOnError)
 	resolve := addTargetFlags(fs)
 	fs.Parse(args)
