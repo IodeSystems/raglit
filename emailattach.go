@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -71,9 +72,27 @@ const manifestName = "MANIFEST.md"
 // 24 MB costs milliseconds, which is not worth a sink parameter that one of the
 // two callers would always pass nil for.
 func ExtractEmailAttachments(srcPath, archivePath, destDir string) (int, string, error) {
+	n, dir, _, err := extractEmailAttachments(srcPath, archivePath, destDir)
+	return n, dir, err
+}
+
+// ExtractedFile is one file written by extractEmailAttachments: where it
+// landed, and which message pages (extraction numbering, 1-based, as in the
+// filename and the manifest) carried it. A file deduped within the archive
+// lists every page that carried its bytes.
+type ExtractedFile struct {
+	Path     string
+	File     string
+	Pages    []int
+	Declared string
+}
+
+// extractEmailAttachments is ExtractEmailAttachments plus the list of files
+// it wrote, for callers that record where each extracted document came from.
+func extractEmailAttachments(srcPath, archivePath, destDir string) (int, string, []ExtractedFile, error) {
 	parts, err := readArchive(srcPath, true)
 	if err != nil {
-		return 0, "", err
+		return 0, "", nil, err
 	}
 	dir := destDir
 
@@ -81,6 +100,7 @@ func ExtractEmailAttachments(srcPath, archivePath, destDir string) (int, string,
 	// describing files that a failure half-created.
 	type row struct {
 		file, cite, declared, mime, sum string
+		pages                           []int
 		size                            int64
 		data                            []byte
 	}
@@ -102,26 +122,29 @@ func ExtractEmailAttachments(srcPath, archivePath, destDir string) (int, string,
 					cite += " (as " + d + ")"
 				}
 				rows[at].cite += "<br>" + cite
+				if !slices.Contains(rows[at].pages, page) {
+					rows[at].pages = append(rows[at].pages, page)
+				}
 				continue
 			}
 			name := fmt.Sprintf("p%02d-%02d-%s", page, j+1, safeName(a.Name, a.Mime))
 			bySum[a.Sum] = len(rows)
 			rows = append(rows, row{
-				file: name, cite: cite, declared: declaredName(a),
+				file: name, cite: cite, declared: declaredName(a), pages: []int{page},
 				mime: a.Mime, size: a.Size, sum: a.Sum, data: a.inner,
 			})
 			wrote++
 		}
 	}
 	if wrote == 0 {
-		return 0, dir, nil // nothing to extract; do not leave an empty directory
+		return 0, dir, nil, nil // nothing to extract; do not leave an empty directory
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return 0, dir, err
+		return 0, dir, nil, err
 	}
 	for _, r := range rows {
 		if err := os.WriteFile(filepath.Join(dir, r.file), r.data, 0o644); err != nil {
-			return 0, dir, fmt.Errorf("%s: %w", r.file, err)
+			return 0, dir, nil, fmt.Errorf("%s: %w", r.file, err)
 		}
 	}
 
@@ -145,9 +168,16 @@ func ExtractEmailAttachments(srcPath, archivePath, destDir string) (int, string,
 			r.file, mdCell(r.cite), mdCell(r.declared), mt, r.size, r.sum)
 	}
 	if err := os.WriteFile(filepath.Join(dir, manifestName), []byte(b.String()), 0o644); err != nil {
-		return wrote, dir, err
+		return wrote, dir, nil, err
 	}
-	return wrote, dir, nil
+	files := make([]ExtractedFile, 0, len(rows))
+	for _, r := range rows {
+		files = append(files, ExtractedFile{
+			Path: filepath.Join(dir, r.file), File: r.file,
+			Pages: r.pages, Declared: r.declared,
+		})
+	}
+	return wrote, dir, files, nil
 }
 
 // citeMessage names the message an attachment came from, in the terms a

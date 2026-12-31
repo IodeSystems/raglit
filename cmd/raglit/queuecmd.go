@@ -92,7 +92,16 @@ func buildWorker(store *raglit.Store, lf *llmFlags, home raglit.Home, pool *ragl
 			m.OCRStrategyResolved = true
 		}
 	}
-	return raglit.NewWorker(store, m, pool)
+	w := raglit.NewWorker(store, m, pool)
+	// NewWorker sets Judgements from the store's home; when the worker was
+	// built without one (a store opened without a home), fall back to this
+	// home's project trail, so machine-set seen-in rulings still land.
+	if w.Judgements == nil && home != "" && filepath.Base(string(home)) == raglit.ProjectHomeName {
+		if js, err := raglit.OpenJudgements(raglit.AuditPath(filepath.Dir(string(home)))); err == nil {
+			w.Judgements = js
+		}
+	}
+	return w
 }
 
 // runIngest queues targets on the daemon. With --wait it also waits until the

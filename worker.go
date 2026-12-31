@@ -72,6 +72,13 @@ type Worker struct {
 	// whose spend has to survive it. nil → the spend stays unrecorded (0/0),
 	// which is "no usage reported".
 	Tokens *TokenTally
+	// Judgements records machine-set seen-in rulings for extracted email
+	// attachments (extractAttachments). nil → no-op: the files are still
+	// extracted, only the ruling is skipped. Set by NewWorker (and
+	// buildWorker) from the store's home; extractAttachments falls back to
+	// opening the document's own project trail when it is nil, so a
+	// multi-project daemon still records against the right project.
+	Judgements Judgements
 }
 
 func (w *Worker) fetch(ctx context.Context, url string) (Fetched, error) {
@@ -776,14 +783,65 @@ func (w *Worker) extractAttachments(url, srcPath string, sl *StageLog) {
 		sl.Skip("attachments", "this index has no home to store attachments in")
 		return
 	}
-	n, dir, err := ExtractEmailAttachments(srcPath, corpus, dest)
+	n, dir, files, err := extractEmailAttachments(srcPath, corpus, dest)
 	switch {
 	case err != nil:
 		sl.Fail("attachments", "email", err)
 	case n > 0:
 		sl.Done("attachments", "email", fmt.Sprintf("%d file(s) → %s/", n, filepath.Base(dir)))
+		w.recordExtractedSeenIn(url, corpus, files, sl)
 	default:
 		sl.Skip("attachments", "no attachments in this archive")
+	}
+}
+
+// recordExtractedSeenIn records, for each extracted attachment, that it was
+// seen in this archive: a seen-in ruling by raglit, noting the archive and
+// the message page(s) that carried it. Best-effort, like extraction itself —
+// a ruling that could not be written leaves a stage line and the ingest
+// still succeeds. A pair that already has a ruling in either direction is
+// left alone: a person's ruling (or an earlier machine one) is not
+// overwritten by re-running ingest.
+func (w *Worker) recordExtractedSeenIn(url, corpus string, files []ExtractedFile, sl *StageLog) {
+	js := w.Judgements
+	var owned *JudgementStore
+	if js == nil {
+		if dir := ProjectDirForDoc(corpus); dir != "" {
+			if opened, err := OpenJudgements(AuditPath(dir)); err == nil {
+				js, owned = opened, opened
+			} else {
+				sl.Record("seen-in", "email", "warn", fmt.Sprintf("could not open judgements for %s: %v", filepath.Base(corpus), err))
+				return
+			}
+		} else {
+			return // no trail to record against; extraction already happened
+		}
+	}
+	defer func() {
+		if owned != nil {
+			owned.Close()
+		}
+	}()
+	for _, f := range files {
+		if f.Path == "" || f.Path == url || f.Path == corpus {
+			continue
+		}
+		if _, ok, err := js.Relation(f.Path, url); err != nil {
+			sl.Record("seen-in", "email", "warn", fmt.Sprintf("%s: %v", f.File, err))
+			continue
+		} else if ok {
+			continue
+		}
+		pages := make([]string, len(f.Pages))
+		for i, p := range f.Pages {
+			pages[i] = fmt.Sprintf("p. %d", p)
+		}
+		if err := js.PutRelation(Mark{
+			A: f.Path, B: url, Kind: MarkSeenIn, By: "raglit",
+			Note: fmt.Sprintf("extracted from %s, message %s", filepath.Base(corpus), strings.Join(pages, ", ")),
+		}); err != nil {
+			sl.Record("seen-in", "email", "warn", fmt.Sprintf("%s: %v", f.File, err))
+		}
 	}
 }
 
@@ -833,7 +891,6 @@ func writeTemp(data []byte, ext string) (path string, cleanup func(), err error)
 	f.Close()
 	return f.Name(), func() { os.Remove(f.Name()) }, nil
 }
-
 
 // recordIngestReading registers what an ordinary (non-audio) ingest read.
 //

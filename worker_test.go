@@ -498,3 +498,118 @@ func TestWorkerBackfillIsOneTime(t *testing.T) {
 		t.Fatalf("third run mode = %q, want unchanged", jobs[0].Mode)
 	}
 }
+
+// Machine-set seen-in: extracting an archive's attachments records, for each
+// extracted file, that it was seen in the archive — without a person ruling
+// it. The survey travels in message 1 and again inside a nested rfc822
+// forward (message 2), so it is one file with two pages; the plat travels
+// only in the forward. A pair that already has a ruling is left alone.
+func TestExtractAttachmentsRecordsSeenInForEachAttachment(t *testing.T) {
+	setup := func(t *testing.T) (string, *Store, string, *JudgementStore) {
+		t.Helper()
+		dir := t.TempDir()
+		arc := filepath.Join(dir, "brokerlog.eml")
+		if err := os.WriteFile(arc, []byte(archiveWithAttachments()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s, err := OpenHome(Home(filepath.Join(dir, "home")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.SetExtractEmailAttachments(true)
+		js, err := OpenJudgements(AuditPath(dir))
+		if err != nil {
+			s.Close()
+			t.Fatal(err)
+		}
+		url := "file://" + arc
+		if _, err := s.Enqueue(url, ""); err != nil {
+			s.Close()
+			t.Fatal(err)
+		}
+		return arc, s, url, js
+	}
+	seenIn := func(t *testing.T, js *JudgementStore) []Mark {
+		t.Helper()
+		all, err := js.Relations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []Mark
+		for _, m := range all {
+			if m.Kind == MarkSeenIn {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+
+	t.Run("records each extracted attachment", func(t *testing.T) {
+		arc, s, url, js := setup(t)
+		defer s.Close()
+		defer js.Close()
+		if did, err := (&Worker{Store: s, Judgements: js}).ProcessOne(context.Background()); err != nil || !did {
+			t.Fatalf("ProcessOne: did=%v err=%v", did, err)
+		}
+		got := seenIn(t, js)
+		if len(got) != 2 {
+			t.Fatalf("recorded %d seen-in rulings, want 2 (survey once, plat once): %+v", len(got), got)
+		}
+		dest := s.AttachmentDirFor(arc)
+		byFile := map[string]Mark{}
+		for _, m := range got {
+			if m.B != url {
+				t.Errorf("seen-in B = %q, want the archive %q", m.B, url)
+			}
+			if m.By != "raglit" {
+				t.Errorf("seen-in By = %q, want raglit", m.By)
+			}
+			if !strings.Contains(m.Note, "brokerlog.eml") {
+				t.Errorf("seen-in note %q does not name the archive", m.Note)
+			}
+			byFile[filepath.Base(m.A)] = m
+		}
+		survey, ok := byFile["p01-01-survey-2019.pdf"]
+		if !ok || survey.A != filepath.Join(dest, "p01-01-survey-2019.pdf") {
+			t.Errorf("survey seen-in = %+v, want A=%s", survey, filepath.Join(dest, "p01-01-survey-2019.pdf"))
+		}
+		if !strings.Contains(survey.Note, "p. 1") || !strings.Contains(survey.Note, "p. 2") {
+			t.Errorf("survey note %q does not name both message pages", survey.Note)
+		}
+		plat, ok := byFile["p02-02-plat.pdf"]
+		if !ok || !strings.Contains(plat.Note, "p. 2") {
+			t.Errorf("plat seen-in = %+v, want the nested forward's page 2", plat)
+		}
+	})
+
+	t.Run("leaves an existing ruling alone", func(t *testing.T) {
+		arc, s, url, js := setup(t)
+		defer s.Close()
+		defer js.Close()
+		survey := filepath.Join(s.AttachmentDirFor(arc), "p01-01-survey-2019.pdf")
+		if err := js.PutRelation(Mark{A: survey, B: url, Kind: MarkCopy, By: "carl"}); err != nil {
+			t.Fatal(err)
+		}
+		if did, err := (&Worker{Store: s, Judgements: js}).ProcessOne(context.Background()); err != nil || !did {
+			t.Fatalf("ProcessOne: did=%v err=%v", did, err)
+		}
+		if got := seenIn(t, js); len(got) != 1 {
+			t.Errorf("recorded %d seen-in rulings, want only the plat's: %+v", len(got), got)
+		}
+		if m, ok, err := js.Relation(survey, url); err != nil || !ok || m.Kind != MarkCopy || m.By != "carl" {
+			t.Errorf("existing ruling changed: %+v ok=%v err=%v", m, ok, err)
+		}
+	})
+
+	t.Run("nil judgements still extracts", func(t *testing.T) {
+		arc, s, _, js := setup(t)
+		defer s.Close()
+		defer js.Close()
+		if did, err := (&Worker{Store: s}).ProcessOne(context.Background()); err != nil || !did {
+			t.Fatalf("ProcessOne: did=%v err=%v", did, err)
+		}
+		if _, err := os.Stat(filepath.Join(s.AttachmentDirFor(arc), "p01-01-survey-2019.pdf")); err != nil {
+			t.Errorf("extraction skipped with nil Judgements: %v", err)
+		}
+	})
+}

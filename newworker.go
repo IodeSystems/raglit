@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/iodesystems/agentkit/llm"
@@ -372,6 +373,16 @@ func setEmbedderFromModels(store *Store, m Models) {
 func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 	m.Channels = m.channels()
 	w := &Worker{Store: store, Code: m.Code}
+	// Machine-set seen-in rulings go to the trail beside the documents.
+	// When the store's home is a project's .raglit/ directory, that trail
+	// is its parent; a daemon home serving other projects leaves
+	// Judgements nil and extractAttachments resolves the document's own
+	// project instead. Best-effort: opening failing must not block ingest.
+	if store != nil && store.withHome && filepath.Base(string(store.home)) == ProjectHomeName {
+		if js, err := OpenJudgements(AuditPath(filepath.Dir(string(store.home)))); err == nil {
+			w.Judgements = js
+		}
+	}
 	// The strategy this worker's index resolves to, once: both OCR paths
 	// attach with it, and the pool recipe keys on its name.
 	strategyName, strategyRender := m.resolvedOCRStrategy()
