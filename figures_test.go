@@ -3,6 +3,7 @@ package raglit
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -131,4 +132,86 @@ func TestExtractMedia_AnchorsToFragmentAndPageImage(t *testing.T) {
 	if m.kind != "figure" {
 		t.Fatalf("kind = %q", m.kind)
 	}
+}
+
+// insertFigureVec stores one media row with a vector in the given space.
+func insertFigureVec(t *testing.T, s *Store, page int, space string, vec []float32) {
+	t.Helper()
+	res, err := s.db.Exec(`INSERT INTO media(doc_id,page,ord,kind,description,image_path) VALUES(1,?,?,'figure',?, '')`,
+		page, page, "a chart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mid, _ := res.LastInsertId()
+	if _, err := s.db.Exec(`INSERT INTO media_vectors(media_id,dim,vec,space) VALUES(?,3,?,?)`, mid, encodeVec(vec), space); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSearchFiguresByImagePath_UnalignedReadsImageSpace: an unaligned image
+// tower's query reads only space='image' vectors — the ones text search skips
+// as dormant. Text and image-aligned decoys with the same vector must not
+// appear, and no text embedder is needed. An aligned tower reads
+// 'image-aligned' instead, and no image embedder is an error.
+func TestSearchFiguresByImagePath_UnalignedReadsImageSpace(t *testing.T) {
+	query := filepath.Join(t.TempDir(), "query.png")
+	if err := os.WriteFile(query, []byte("PNGDATA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newStore := func() *Store {
+		s := openMem(t)
+		if _, err := s.db.Exec(`INSERT INTO documents(path,title,added_at) VALUES('d.pdf','D',1)`); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	match := []float32{1, 0, 0} // stubImageEmbedder's vector
+	opposite := []float32{-1, 0, 0}
+
+	t.Run("unaligned reads image space only", func(t *testing.T) {
+		s := newStore()
+		ie := &stubImageEmbedder{aligned: false}
+		s.SetImageEmbedder(ie) // no text embedder: the image tower alone serves it
+		insertFigureVec(t, s, 1, spaceImage, match)
+		insertFigureVec(t, s, 2, spaceImage, opposite)
+		insertFigureVec(t, s, 3, spaceText, match)
+		insertFigureVec(t, s, 4, spaceImageAligned, match)
+		figs, err := s.SearchFiguresByImagePath(context.Background(), query, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ie.called != 1 {
+			t.Fatalf("image embedder called %d times, want 1", ie.called)
+		}
+		if len(figs) != 2 {
+			t.Fatalf("want 2 hits (image space only), got %d: %+v", len(figs), figs)
+		}
+		if figs[0].Page != 1 || figs[0].Score != 1 {
+			t.Fatalf("top hit = %+v, want page 1 score 1", figs[0])
+		}
+		if figs[1].Page != 2 || figs[1].Score != -1 {
+			t.Fatalf("second hit = %+v, want page 2 score -1", figs[1])
+		}
+	})
+
+	t.Run("aligned reads image-aligned only", func(t *testing.T) {
+		s := newStore()
+		s.SetImageEmbedder(&stubImageEmbedder{aligned: true})
+		insertFigureVec(t, s, 1, spaceImage, match)
+		insertFigureVec(t, s, 2, spaceImageAligned, match)
+		figs, err := s.SearchFiguresByImagePath(context.Background(), query, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(figs) != 1 || figs[0].Page != 2 {
+			t.Fatalf("want just the image-aligned figure, got %+v", figs)
+		}
+	})
+
+	t.Run("no image embedder errors", func(t *testing.T) {
+		s := newStore()
+		if _, err := s.SearchFiguresByImagePath(context.Background(), query, 10); err == nil {
+			t.Fatal("expected error without an image embedder")
+		}
+	})
 }

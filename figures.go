@@ -66,8 +66,9 @@ func parseFigureMarkers(text string) []string {
 //   - spaceImageAligned: the image, embedded by a model whose JOINT space the text
 //     query embedder shares (nomic-vision ↔ nomic-text) — also text-query-comparable.
 //   - spaceImage: the image, embedded in a DIFFERENT space (e.g. SigLIP) — stored
-//     but NOT comparable to a text query; it awaits an image-query / paired-tower
-//     path, so the text-query figure search skips it.
+//     but NOT comparable to a text query, so the text-query figure search skips
+//     it. SearchFiguresByImagePath reads it, embedding a query image with the
+//     same image tower.
 const (
 	spaceText         = "text"
 	spaceImageAligned = "image-aligned"
@@ -159,7 +160,8 @@ func (s *Store) SearchFigures(ctx context.Context, query string, limit int) ([]F
 // (pathPrefix). Only figures whose vector is comparable to a TEXT query are
 // considered — the description embedding, and an aligned image embedding
 // (nomic-vision, whose space nomic-text shares). Non-aligned image embeddings are
-// skipped (they await an image-query path). Requires a text embedder.
+// skipped by a text query: they are only comparable to an image embedded by the
+// same tower, so SearchFiguresByImagePath reads them. Requires a text embedder.
 func (s *Store) SearchFiguresPath(ctx context.Context, query, pathPrefix string, limit int) ([]FigureHit, error) {
 	emb := s.textEmbedder()
 	if emb == nil {
@@ -175,7 +177,56 @@ func (s *Store) SearchFiguresPath(ctx context.Context, query, pathPrefix string,
 	if err != nil {
 		return nil, err
 	}
-	return s.figuresOverlay(qv, pathPrefix, limit, true)
+	return s.figuresOverlay(qv, pathPrefix, limit, true, []string{spaceText, spaceImageAligned})
+}
+
+// SearchFiguresByImagePath ranks figures by cosine similarity of a QUERY IMAGE
+// to each figure's image embedding, best first. The query image is read from
+// imagePath and embedded with the configured image tower (SetImageEmbedder),
+// and only vectors stored in the space that tower writes are read: space
+// 'image' for an unaligned tower (e.g. SigLIP), 'image-aligned' for an aligned
+// one. Those are exactly the vectors embedMedia tagged, so a query is only
+// ever compared within the space it was embedded into. This is the read path
+// for unaligned image vectors, which text queries cannot reach. Requires an
+// image embedder; a text embedder is not needed.
+func (s *Store) SearchFiguresByImagePath(ctx context.Context, imagePath string, limit int) ([]FigureHit, error) {
+	if strings.TrimSpace(imagePath) == "" {
+		return nil, nil
+	}
+	if s.imageEmbedder == nil {
+		return nil, fmt.Errorf("raglit: SearchFiguresByImagePath needs an image embedder (SetImageEmbedder)")
+	}
+	data, err := os.ReadFile(imagePath)
+	if err != nil {
+		return nil, fmt.Errorf("raglit: SearchFiguresByImagePath: %w", err)
+	}
+	return s.SearchFiguresByImage(ctx, mimeForExt(filepathExt(imagePath)), data, limit)
+}
+
+// SearchFiguresByImage is SearchFiguresByImagePath for an image already in
+// memory (mime, raw bytes) rather than a path on disk.
+func (s *Store) SearchFiguresByImage(ctx context.Context, mime string, data []byte, limit int) ([]FigureHit, error) {
+	if s.imageEmbedder == nil {
+		return nil, fmt.Errorf("raglit: SearchFiguresByImagePath needs an image embedder (SetImageEmbedder)")
+	}
+	if len(data) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	qv, err := s.imageEmbedder.EmbedImage(s.withActivity(ctx), mime, data)
+	if err != nil {
+		return nil, err
+	}
+	if len(qv) == 0 {
+		return nil, fmt.Errorf("raglit: SearchFiguresByImagePath: image embedder returned no vector")
+	}
+	spaces := []string{spaceImage}
+	if s.imageEmbedder.Aligned() {
+		spaces = []string{spaceImageAligned}
+	}
+	return s.figuresOverlay(qv, "", limit, true, spaces)
 }
 
 // SearchFiguresOwnLayer is SearchFiguresPath over this layer's own documents
@@ -195,14 +246,14 @@ func (s *Store) SearchFiguresOwnLayer(ctx context.Context, query, pathPrefix str
 	if err != nil {
 		return nil, err
 	}
-	return s.figuresOverlay(qv, pathPrefix, limit, false)
+	return s.figuresOverlay(qv, pathPrefix, limit, false, []string{spaceText, spaceImageAligned})
 }
 
 // figuresOverlay is the branch overlay for figures, the same shape as the
 // vector one: this layer's figures, then the parent's for documents this layer
 // does not shadow (when overlay is set).
-func (s *Store) figuresOverlay(qv []float32, pathPrefix string, limit int, overlay bool) ([]FigureHit, error) {
-	hits, err := s.figuresLocal(qv, pathPrefix, limit)
+func (s *Store) figuresOverlay(qv []float32, pathPrefix string, limit int, overlay bool, spaces []string) ([]FigureHit, error) {
+	hits, err := s.figuresLocal(qv, pathPrefix, limit, spaces)
 	if err != nil || !overlay || s.parent == nil {
 		return hits, err
 	}
@@ -212,7 +263,7 @@ func (s *Store) figuresOverlay(qv []float32, pathPrefix string, limit int, overl
 	}
 	seen := map[string]bool{}
 	for _, pp := range s.parentPrefixes(pathPrefix) {
-		phits, err := s.parent.figuresOverlay(qv, pp, limit, true)
+		phits, err := s.parent.figuresOverlay(qv, pp, limit, true, spaces)
 		if err != nil {
 			return nil, err
 		}
@@ -239,19 +290,30 @@ func (s *Store) figuresOverlay(qv []float32, pathPrefix string, limit int, overl
 	return hits, nil
 }
 
-// figuresLocal ranks this layer's own figure vectors.
-func (s *Store) figuresLocal(qv []float32, pathPrefix string, limit int) ([]FigureHit, error) {
+// figuresLocal ranks this layer's own figure vectors, restricted to the given
+// media-vector spaces — the only spaces qv is comparable to.
+func (s *Store) figuresLocal(qv []float32, pathPrefix string, limit int, spaces []string) ([]FigureHit, error) {
+	if len(spaces) == 0 {
+		return nil, nil
+	}
 	pred, pargs := pathPredicate(pathPrefix)
 	if pred != "" {
 		pred = " AND " + pred
 	}
+	in := strings.Repeat("?,", len(spaces))
+	in = in[:len(in)-1]
+	args := make([]any, 0, len(spaces)+len(pargs))
+	for _, sp := range spaces {
+		args = append(args, sp)
+	}
+	args = append(args, pargs...)
 	rows, err := s.db.Query(
 		`SELECT m.id, d.path, d.title, m.page, m.description, m.image_path,
 		        COALESCE(m.fragment_id, 0), `+fromFileSQL+`, mv.vec
 		 FROM media_vectors mv
 		 JOIN media m ON m.id = mv.media_id
 		 JOIN documents d ON d.id = m.doc_id
-		 WHERE mv.space IN ('text', 'image-aligned')`+pred, pargs...)
+		 WHERE mv.space IN (`+in+`)`+pred, args...)
 	if err != nil {
 		return nil, fmt.Errorf("raglit: searchfigures: %w", err)
 	}
