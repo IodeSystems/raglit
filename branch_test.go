@@ -230,7 +230,11 @@ func TestBranch_FiguresAndPageImagesOverlay(t *testing.T) {
 		`{"continues_previous":false,"fragments":[{"text":"intro [FIGURE: an invoice billing summary table] outro"}]}`,
 	}})
 	units := []ingestUnit{{page: 1, mime: "image/png", data: []byte("img1")}}
-	if _, _, err := main.ingestUnits(ctx, sg, ocr, "/corpus/doc.pdf", "Doc", units, FragConfig{}, nil); err != nil {
+	// A real source file: a pipeline-ingested document whose file does not
+	// exist is gone, and figure search omits gone documents (prune.go).
+	docPath := filepath.Join(t.TempDir(), "doc.pdf")
+	must(t, os.WriteFile(docPath, []byte("img1"), 0o644))
+	if _, _, err := main.ingestUnits(ctx, sg, ocr, docPath, "Doc", units, FragConfig{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	must(t, reg.ForkBranch("feat", "main"))
@@ -242,11 +246,11 @@ func TestBranch_FiguresAndPageImagesOverlay(t *testing.T) {
 	if figs, _ := feat.SearchFiguresOwnLayer(ctx, "billing invoice", "", 5); len(figs) != 0 {
 		t.Fatalf("own-layer figure search returned the parent's figures: %d", len(figs))
 	}
-	want, _ := main.PageImagePath("/corpus/doc.pdf", 1)
+	want, _ := main.PageImagePath(docPath, 1)
 	if want == "" {
 		t.Fatal("the parent saved no page image; the image half of this test proves nothing")
 	}
-	got, err := feat.PageImagePath("/corpus/doc.pdf", 1)
+	got, err := feat.PageImagePath(docPath, 1)
 	if err != nil || got != want {
 		t.Fatalf("branch page image = %q (err %v), want the parent's %q", got, err, want)
 	}

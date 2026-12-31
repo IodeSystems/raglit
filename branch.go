@@ -173,8 +173,15 @@ func (s *Store) attachTrust(hits []Hit) []Hit {
 // Documents overlays: branch docs, then parent docs not shadowed.
 func (s *Store) Documents() ([]DocSummary, error) {
 	docs, err := s.documentsLocal()
-	if err != nil || s.parent == nil {
+	if err != nil {
 		return docs, err
+	}
+	// Omit gone documents from this layer (prune.go). Parent docs pass
+	// through the parent's own Documents(), which applies the same rule
+	// before their paths are translated.
+	docs = s.dropGoneDocs(docs)
+	if s.parent == nil {
+		return docs, nil
 	}
 	shadow, err := s.shadowedPaths()
 	if err != nil {

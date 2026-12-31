@@ -247,7 +247,7 @@ func (s *Store) figuresLocal(qv []float32, pathPrefix string, limit int) ([]Figu
 	}
 	rows, err := s.db.Query(
 		`SELECT m.id, d.path, d.title, m.page, m.description, m.image_path,
-		        COALESCE(m.fragment_id, 0), mv.vec
+		        COALESCE(m.fragment_id, 0), `+fromFileSQL+`, mv.vec
 		 FROM media_vectors mv
 		 JOIN media m ON m.id = mv.media_id
 		 JOIN documents d ON d.id = m.doc_id
@@ -256,22 +256,40 @@ func (s *Store) figuresLocal(qv []float32, pathPrefix string, limit int) ([]Figu
 		return nil, fmt.Errorf("raglit: searchfigures: %w", err)
 	}
 	defer rows.Close()
-	var hits []FigureHit
+	type ranked struct {
+		h        FigureHit
+		fromFile bool
+	}
+	var rankedHits []ranked
 	for rows.Next() {
-		var h FigureHit
+		var r ranked
 		var blob []byte
-		if err := rows.Scan(&h.MediaID, &h.Path, &h.Title, &h.Page, &h.Description, &h.ImagePath, &h.FragmentID, &blob); err != nil {
+		if err := rows.Scan(&r.h.MediaID, &r.h.Path, &r.h.Title, &r.h.Page, &r.h.Description, &r.h.ImagePath, &r.h.FragmentID, &r.fromFile, &blob); err != nil {
 			return nil, err
 		}
-		h.Score = float64(dot(qv, decodeVec(blob)))
-		hits = append(hits, h)
+		r.h.Score = float64(dot(qv, decodeVec(blob)))
+		rankedHits = append(rankedHits, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
-	if len(hits) > limit {
-		hits = hits[:limit]
+	sort.SliceStable(rankedHits, func(i, j int) bool { return rankedHits[i].h.Score > rankedHits[j].h.Score })
+	// Omit gone documents before the limit, as search does (prune.go), so a
+	// gone figure does not starve the page of present ones.
+	seen := map[string]bool{}
+	gone := map[string]bool{}
+	var hits []FigureHit
+	for _, r := range rankedHits {
+		if len(hits) == limit {
+			break
+		}
+		if !seen[r.h.Path] {
+			seen[r.h.Path] = true
+			gone[r.h.Path] = s.goneByPath(r.h.Path, r.fromFile)
+		}
+		if !gone[r.h.Path] {
+			hits = append(hits, r.h)
+		}
 	}
 	return hits, nil
 }

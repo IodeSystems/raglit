@@ -63,15 +63,53 @@ func (s *Store) missingSource(path string) bool {
 	return sourceGone(path) && !s.inOwnStorage(path)
 }
 
-// gone reports a hit on a document whose source file is gone.
-func (s *Store) gone(h Hit) bool { return h.fromFile && s.missingSource(h.Path) }
+// goneByPath reports a document read from a local file whose source is gone.
+// fromFile gates it the way Hit.fromFile does: a library caller who ingested
+// under a name (not a file) is never prunable, even under an absolute path
+// that happens not to exist.
+func (s *Store) goneByPath(path string, fromFile bool) bool {
+	return fromFile && s.missingSource(path)
+}
 
-// dropGone removes hits whose source file is gone, keeping order.
+// gone reports a hit on a document whose source file is gone.
+func (s *Store) gone(h Hit) bool { return s.goneByPath(h.Path, h.fromFile) }
+
+// dropGone removes hits whose source file is gone, keeping order. The check is
+// a live stat, cached per path within one call so a document contributing
+// many fragments is stat'ed once. Callers must run it before truncating to a
+// page size, or a page can come back short while present documents wait
+// behind gone ones.
 func (s *Store) dropGone(hits []Hit) []Hit {
+	seen := map[string]bool{}
+	gone := map[string]bool{}
 	out := hits[:0]
 	for _, h := range hits {
-		if !s.gone(h) {
+		if !seen[h.Path] {
+			seen[h.Path] = true
+			gone[h.Path] = s.gone(h)
+		}
+		if !gone[h.Path] {
 			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// docGone reports a document row whose source file is gone, looking up the
+// from-file stamp the row carries. False for an unknown path.
+func (s *Store) docGone(path string) bool {
+	var fromFile bool
+	err := s.db.QueryRow(`SELECT `+strings.ReplaceAll(fromFileSQL, "d.", "")+` FROM documents WHERE path = ?`, path).Scan(&fromFile)
+	return err == nil && s.goneByPath(path, fromFile)
+}
+
+// dropGoneDocs removes document summaries whose source file is gone, keeping
+// order. Live stat only: a restored source is listed again with no step.
+func (s *Store) dropGoneDocs(docs []DocSummary) []DocSummary {
+	out := docs[:0]
+	for _, d := range docs {
+		if !s.docGone(d.Path) {
+			out = append(out, d)
 		}
 	}
 	return out

@@ -1238,15 +1238,17 @@ func (s *Store) searchLocal(query string, f SearchFilter, limit int) ([]Hit, err
 		pred = " AND " + pred
 	}
 	args := append([]any{match}, pargs...)
-	args = append(args, limit)
+	// No LIMIT here: gone documents must be omitted BEFORE the page is cut,
+	// and a gone document is known only by stat'ing its source (prune.go),
+	// which SQL cannot do. Fetch every match, drop the gone ones, then
+	// truncate — a page present documents can fill returns limit hits.
 	rows, err := s.db.Query(
 		`SELECT f.id, d.path, d.title, f.page, f.ord, f.text, f.page_spans, f.origin, f.start_line, f.end_line, f.symbol, f.content_id, f.refs, `+fromFileSQL+`, bm25(fragments_fts) AS score
 		 FROM fragments_fts
 		 JOIN fragments f ON f.id = fragments_fts.rowid
 		 JOIN documents d ON d.id = f.doc_id
 		 WHERE fragments_fts MATCH ?`+pred+`
-		 ORDER BY score
-		 LIMIT ?`, args...)
+		 ORDER BY score`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("raglit: search: %w", err)
 	}
@@ -1271,7 +1273,11 @@ func (s *Store) searchLocal(query string, f SearchFilter, limit int) ([]Hit, err
 		return nil, err
 	}
 	// A document whose file is gone is prunable, not searchable (prune.go).
+	// Omitted before the limit, so gone hits do not starve the page.
 	hits = s.dropGone(hits)
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
 	return hits, s.markMatched(query, hits)
 }
 

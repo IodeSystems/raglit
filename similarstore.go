@@ -139,19 +139,20 @@ func (s *Store) SketchedPaths(w, mod int) ([]string, error) {
 
 // shinglePageRow is one stored page sketch, joined to its document.
 type shinglePageRow struct {
-	Path    string
-	Title   string
-	DocID   int64
-	Page    int
-	Chars   int
-	Total   int
-	Sampled int
-	Recipe  string
+	Path     string
+	Title    string
+	DocID    int64
+	Page     int
+	Chars    int
+	Total    int
+	Sampled  int
+	Recipe   string
+	FromFile bool
 }
 
 func (s *Store) listShinglePages() ([]shinglePageRow, error) {
 	rows, err := s.db.QueryContext(context.Background(),
-		`SELECT d.path, d.title, s.doc_id, s.page, s.chars, s.total, s.sampled, s.recipe
+		`SELECT d.path, d.title, s.doc_id, s.page, s.chars, s.total, s.sampled, s.recipe, `+fromFileSQL+`
 		 FROM shingle_pages s JOIN documents d ON d.id = s.doc_id
 		 ORDER BY s.doc_id, s.page`)
 	if err != nil {
@@ -161,7 +162,7 @@ func (s *Store) listShinglePages() ([]shinglePageRow, error) {
 	var out []shinglePageRow
 	for rows.Next() {
 		var r shinglePageRow
-		if err := rows.Scan(&r.Path, &r.Title, &r.DocID, &r.Page, &r.Chars, &r.Total, &r.Sampled, &r.Recipe); err != nil {
+		if err := rows.Scan(&r.Path, &r.Title, &r.DocID, &r.Page, &r.Chars, &r.Total, &r.Sampled, &r.Recipe, &r.FromFile); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -304,12 +305,13 @@ func (s *Store) SketchStatusFor(w, mod int) (SketchStatus, error) {
 
 // docFacts is what phase 1 needs about one indexed document.
 type docFacts struct {
-	id     int64
-	path   string
-	title  string
-	total  int         // distinct sampled shingles across the document
-	pages  int         // pages carrying text
-	shared map[int]int // page -> sampled shingles shared with the probe
+	id       int64
+	path     string
+	title    string
+	fromFile bool
+	total    int         // distinct sampled shingles across the document
+	pages    int         // pages carrying text
+	shared   map[int]int // page -> sampled shingles shared with the probe
 }
 
 // candidates is phase 1: which indexed documents share enough sampled shingles
@@ -340,7 +342,7 @@ func (s *Store) candidates(probe []uint64, minShared int, generic map[uint64]boo
 	for _, p := range pages {
 		f := facts[p.DocID]
 		if f == nil {
-			f = &docFacts{id: p.DocID, path: p.Path, title: p.Title, shared: map[int]int{}}
+			f = &docFacts{id: p.DocID, path: p.Path, title: p.Title, fromFile: p.FromFile, shared: map[int]int{}}
 			facts[p.DocID] = f
 		}
 		f.total += p.Sampled
@@ -640,6 +642,11 @@ func (s *Store) SimilarTo(probePath string, probe FoldedText, opts SimilarOpts) 
 		if f.path == probePath && !opts.Self {
 			continue
 		}
+		// A gone document is not a match, and omitting it here — before the
+		// limit below — lets present documents fill the report (prune.go).
+		if s.goneByPath(f.path, f.fromFile) {
+			continue
+		}
 		pages, err := s.TruePages(f.path)
 		if err != nil {
 			continue
@@ -698,6 +705,15 @@ func (s *Store) SimilarIndexed(docPath string, opts SimilarOpts) (SimilarReport,
 		return rep, herr
 	}
 	rep.Matches = markIdentical(rep.Matches, same)
+	// markIdentical can add a byte-identical document the shingle path did
+	// not surface; that addition must obey the same gone rule as the rest.
+	kept := rep.Matches[:0]
+	for _, m := range rep.Matches {
+		if !s.docGone(m.Path) {
+			kept = append(kept, m)
+		}
+	}
+	rep.Matches = kept
 	return rep, nil
 }
 
