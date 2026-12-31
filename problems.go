@@ -211,9 +211,9 @@ func (s *Store) Problems(ctx context.Context) ([]Problem, error) {
 	} else {
 		for _, m := range ms {
 			out = append(out, Problem{
-				Kind:   ProblemUnresolvedType,
+				Kind:    ProblemUnresolvedType,
 				Subject: m.TypeName,
-				Detail: fmt.Sprintf("%d document(s) look like %s and carry no doc type", m.Count, m.TypeName),
+				Detail:  fmt.Sprintf("%d document(s) look like %s and carry no doc type", m.Count, m.TypeName),
 			})
 		}
 	}
@@ -443,9 +443,29 @@ var problemQueries = []problemQuery{
 	},
 	{
 		kind: ProblemRetries,
+		// Only the LATEST run per document. A warn from a run a later
+		// re-ingest fixed is history, and listing it is how a report stops
+		// being read — the same rule ProblemDegraded applies, which this
+		// query was written beside and did not copy.
+		//
+		// Two recency tests, because neither alone sees a clean later run.
+		// Keyed on the most recent STAGE ROW for (document, stage name), not
+		// the most recent JOB: a retried job appends a whole second run under
+		// the same job_id (see JobStage), so "latest job" leaves the old warn
+		// standing beside the new clean outcome. But a clean run may record
+		// NO llm-retries row at all — the worker records one only when the
+		// retry tally is non-empty (worker.go) — so a later job with no row
+		// must clear the warn too: the warn's job must be the latest job for
+		// the url. A warn is reported only when it is both the latest
+		// llm-retries stage row and on the latest job for its document.
 		sql: `SELECT j.url, j.id, s.name, s.detail
 		        FROM job_stages s JOIN ingest_jobs j ON j.id = s.job_id
 		       WHERE s.name = 'llm-retries' AND s.state = 'warn'
+		         AND s.id = (SELECT s2.id
+		                       FROM job_stages s2 JOIN ingest_jobs j2 ON j2.id = s2.job_id
+		                      WHERE j2.url = j.url AND s2.name = s.name
+		                      ORDER BY s2.id DESC LIMIT 1)
+		         AND j.id = (SELECT MAX(id) FROM ingest_jobs k WHERE k.url = j.url)
 		       ORDER BY s.job_id DESC`,
 	},
 	{

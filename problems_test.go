@@ -569,6 +569,107 @@ func TestDegradedOnlyReportsTheLatestRun(t *testing.T) {
 	}
 }
 
+// A llm-retries warn is a fact about the LATEST run, not about any run. A
+// later run that completes without a warn — a "done" tally, or no retry tally
+// at all, which is what the worker records for a run with no retries —
+// clears the earlier warn. The second document pins the no-row form: a
+// stage-row-only recency test would leave its warn standing.
+func TestRetriesLaterCleanRunClearsEarlierWarn(t *testing.T) {
+	s := testStore(t)
+	// First form: the later run records a non-warn llm-retries row.
+	old, err := s.Enqueue("/d.pdf", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NewStageLog(old).Record("llm-retries", "", "warn", "gave up after retries")
+	if got := kinds(mustProblems(t, s))[ProblemRetries]; got != 1 {
+		t.Fatalf("earlier warn not reported before the clean run (%d)", got)
+	}
+	// Finish the warn job: Enqueue dedupes against a pending job, so a
+	// distinct later run only exists once the first run is terminal.
+	if err := s.completeJob(old, 1, "text", TokenSummary{}); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := s.Enqueue("/d.pdf", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NewStageLog(newer).Record("llm-retries", "", "done", "retried, then succeeded")
+	if err := s.completeJob(newer, 1, "text", TokenSummary{}); err != nil {
+		t.Fatal(err)
+	}
+	// Second form: the later run records no llm-retries row at all.
+	old2, err := s.Enqueue("/e.pdf", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NewStageLog(old2).Record("llm-retries", "", "warn", "gave up after retries")
+	if err := s.completeJob(old2, 1, "text", TokenSummary{}); err != nil {
+		t.Fatal(err)
+	}
+	clean, err := s.Enqueue("/e.pdf", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NewStageLog(clean).Done("fetch", "", "1 bytes")
+	if err := s.completeJob(clean, 1, "text", TokenSummary{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range mustProblems(t, s) {
+		if p.Kind == ProblemRetries {
+			t.Errorf("a warn cleared by a later clean run is still reported: %+v", p)
+		}
+	}
+}
+
+// When the latest run IS a warn, it is reported — once, and with the latest
+// run's evidence. Two warns on different jobs and two warns on one reused
+// job both collapse to the single latest row.
+func TestRetriesLatestWarnReportedOnce(t *testing.T) {
+	s := testStore(t)
+	old, err := s.Enqueue("/d.pdf", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NewStageLog(old).Record("llm-retries", "", "warn", "first run: gave up")
+	if err := s.completeJob(old, 1, "text", TokenSummary{}); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := s.Enqueue("/d.pdf", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NewStageLog(latest).Record("llm-retries", "", "warn", "latest run: gave up")
+	// A retried job appends a second run under the same job_id.
+	reused, err := s.Enqueue("/e.pdf", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NewStageLog(reused).Record("llm-retries", "", "warn", "first attempt: gave up")
+	s.NewStageLog(reused).Record("llm-retries", "", "warn", "second attempt: gave up")
+	var got []Problem
+	for _, p := range mustProblems(t, s) {
+		if p.Kind == ProblemRetries {
+			got = append(got, p)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("want exactly one llm-retries row per document, got %d: %+v", len(got), got)
+	}
+	bySubject := map[string]Problem{}
+	for _, p := range got {
+		bySubject[p.Subject] = p
+	}
+	d, ok := bySubject["/d.pdf"]
+	if !ok || d.JobID != latest || d.Detail != "latest run: gave up" {
+		t.Errorf("/d.pdf: want the latest job's warn once, got %+v (present=%v)", d, ok)
+	}
+	e, ok := bySubject["/e.pdf"]
+	if !ok || e.JobID != reused || e.Detail != "second attempt: gave up" {
+		t.Errorf("/e.pdf: want the latest stage row on the reused job once, got %+v (present=%v)", e, ok)
+	}
+}
+
 // Withdrawing a 0-byte file clears it from the report.
 //
 // The case the user hit: three copies of an empty .docx sat under "The file has
@@ -644,7 +745,10 @@ func TestProblemsSurfacesUnresolvedTypes(t *testing.T) {
 	}
 	// p0, p1 match one type each; p2 matches both; p3 is typed and must not
 	// count under any type; p4 is untyped but matches no description.
-	docs := []struct{ path string; id DocIdentity }{
+	docs := []struct {
+		path string
+		id   DocIdentity
+	}{
 		{pdf(0), id("Work order for the shop", "A work order listing parts and labour.", "")},
 		{pdf(1), id("Boundary survey", "A survey report with lot descriptions.", "")},
 		{pdf(2), id("Work order referencing a survey", "A work order and a boundary survey.", "")},
@@ -771,9 +875,9 @@ func TestProbeEndpointsReportsOneProblemPerDownEndpoint(t *testing.T) {
 	defer recup.Close()
 
 	cfg := &Config{
-		BaseURL:       down.URL,
-		AudioBaseURL:  up.URL,
-		Providers:     map[string]Provider{},
+		BaseURL:      down.URL,
+		AudioBaseURL: up.URL,
+		Providers:    map[string]Provider{},
 	}
 	cfg.Providers["llm"] = Provider{BaseURL: recup.URL}
 
