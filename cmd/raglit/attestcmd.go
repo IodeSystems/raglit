@@ -105,6 +105,7 @@ page say THIS IS the image the words came from, or refuse to.
 	}
 	router.Method(http.MethodGet, "/", svc.UI("/api", "/source"))
 	router.Method(http.MethodGet, "/source", svc.AssetBytes())
+	router.Method(http.MethodHead, "/source", svc.AssetBytes())
 
 	ln, url, err := service.ListenOn(*listen, *port, *cert != "")
 	if err != nil {

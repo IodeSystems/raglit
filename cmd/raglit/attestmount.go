@@ -74,6 +74,7 @@ func mountAttest(router chi.Router, api huma.API, reg *raglit.Registry) error {
 			// lets one embedded page serve every index unchanged.
 			router.Method(http.MethodGet, "/attest/"+name, svc.UI(prefix, prefix+"/source"))
 			router.Method(http.MethodGet, prefix+"/source", svc.AssetBytes())
+			router.Method(http.MethodHead, prefix+"/source", svc.AssetBytes())
 		}
 		if sroot != "" {
 			// Second, per-index Service rooted at the index storage home.
@@ -88,6 +89,7 @@ func mountAttest(router chi.Router, api huma.API, reg *raglit.Registry) error {
 			}
 			router.Method(http.MethodGet, "/attest/"+name+"/storage", svc.UI(sprefix, sprefix+"/source"))
 			router.Method(http.MethodGet, sprefix+"/source", svc.AssetBytes())
+			router.Method(http.MethodHead, sprefix+"/source", svc.AssetBytes())
 		}
 		mounted[name] = true
 	}
@@ -202,6 +204,7 @@ func (l *lazyAttest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			sub.Method(http.MethodGet, "/attest/"+name, svc.UI(prefix, prefix+"/source"))
 			sub.Method(http.MethodGet, prefix+"/source", svc.AssetBytes())
+			sub.Method(http.MethodHead, prefix+"/source", svc.AssetBytes())
 		}
 		if sroot != "" {
 			svc := newStorageAttestService(l.reg, name, st, sroot)
@@ -213,6 +216,7 @@ func (l *lazyAttest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			sub.Method(http.MethodGet, "/attest/"+name+"/storage", svc.UI(sprefix, sprefix+"/source"))
 			sub.Method(http.MethodGet, sprefix+"/source", svc.AssetBytes())
+			sub.Method(http.MethodHead, sprefix+"/source", svc.AssetBytes())
 		}
 		m = &lazyMount{key: key, h: sub}
 		l.mounts[name] = m

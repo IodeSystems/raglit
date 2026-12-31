@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -243,5 +244,85 @@ func TestStorageUploadDocOpensInWorkbench(t *testing.T) {
 	// must not serve the upload.
 	if code, _ := getStatus(t, srv.URL+"/api/attest/default/state?asset="+url.QueryEscape(filepath.ToSlash(uploadAsset))); code == http.StatusOK {
 		t.Fatal("upload opened through corpus mount")
+	}
+}
+
+func doSourceRequest(t *testing.T, method, u string, rangeHeader string) (int, http.Header, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, u, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, resp.Header, string(b)
+}
+
+func TestWorkbenchSourceAnswersHEAD(t *testing.T) {
+	srv, corpusAsset, storageAsset := storageWorkbenchServer(t)
+	mounts := []struct {
+		name   string
+		source string
+		want   string
+	}{
+		{"corpus", srv.URL + "/api/attest/default/source?asset=" + url.QueryEscape(corpusAsset), "hillcrest"},
+		{"storage", srv.URL + "/api/attest/default/storage/source?asset=" + url.QueryEscape(storageAsset), "reconsideration"},
+	}
+	for _, m := range mounts {
+		t.Run(m.name, func(t *testing.T) {
+			code, getHeader, body := doSourceRequest(t, http.MethodGet, m.source, "")
+			if code != http.StatusOK {
+				t.Fatalf("GET: %d, want 200", code)
+			}
+			if !strings.Contains(body, m.want) {
+				t.Fatalf("GET body %q, want %q", body, m.want)
+			}
+			code, headHeader, headBody := doSourceRequest(t, http.MethodHead, m.source, "")
+			if code != http.StatusOK {
+				t.Fatalf("HEAD: %d, want 200", code)
+			}
+			if headBody != "" {
+				t.Fatalf("HEAD body %q, want empty", headBody)
+			}
+			if got, want := headHeader.Get("Content-Type"), getHeader.Get("Content-Type"); got != want {
+				t.Errorf("HEAD Content-Type %q, want GET's %q", got, want)
+			}
+			if got, want := headHeader.Get("Content-Length"), getHeader.Get("Content-Length"); got != want {
+				t.Errorf("HEAD Content-Length %q, want GET's %q", got, want)
+			}
+			if headHeader.Get("Content-Length") == "" {
+				t.Error("HEAD Content-Length missing")
+			}
+			code, rangeHeader, rangeBody := doSourceRequest(t, http.MethodGet, m.source, "bytes=0-4")
+			if code != http.StatusPartialContent {
+				t.Fatalf("GET with Range: %d, want 206", code)
+			}
+			if len(rangeBody) != 5 {
+				t.Fatalf("GET with Range body %q, want 5 bytes", rangeBody)
+			}
+			code, rangeHeadHeader, rangeHeadBody := doSourceRequest(t, http.MethodHead, m.source, "bytes=0-4")
+			if code != http.StatusPartialContent {
+				t.Fatalf("HEAD with Range: %d, want 206", code)
+			}
+			if rangeHeadBody != "" {
+				t.Fatalf("HEAD with Range body %q, want empty", rangeHeadBody)
+			}
+			if got, want := rangeHeadHeader.Get("Content-Type"), rangeHeader.Get("Content-Type"); got != want {
+				t.Errorf("HEAD with Range Content-Type %q, want GET's %q", got, want)
+			}
+			if got, want := rangeHeadHeader.Get("Content-Length"), rangeHeader.Get("Content-Length"); got != want {
+				t.Errorf("HEAD with Range Content-Length %q, want GET's %q", got, want)
+			}
+		})
 	}
 }
