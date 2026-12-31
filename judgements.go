@@ -31,14 +31,14 @@ import (
 type JudgementStore struct {
 	audit string
 
-	marks       map[string]Mark           // by normalized pair key
-	directional map[string]Mark           // by ORDERED pair key: A\x00B as given
-	slices      map[string]Slice          // by id
-	corrections map[string]PageCorrection // by doc\x00page
+	marks       map[string]Mark             // by normalized pair key
+	directional map[string]Mark             // by ORDERED pair key: A\x00B as given
+	slices      map[string]Slice            // by id
+	corrections map[string]PageCorrection   // by doc\x00page
 	authority   map[string]ReadingAuthority // by source sha256
-	withdrawn   map[string]Withdrawal     // by path
-	tagMerges   map[string]TagMergeRuling // by normalized (From, To) key
-	history     map[string][]AuditEvent   // by subject, in order
+	withdrawn   map[string]Withdrawal       // by path
+	tagMerges   map[string]TagMergeRuling   // by normalized (From, To) key
+	history     map[string][]AuditEvent     // by subject, in order
 
 	// onChange fires when a page's ACTIVE reading changes. Registered by whoever
 	// owns what a correction invalidates — the export on disk, the rows in the
@@ -319,25 +319,26 @@ func (s *JudgementStore) RelationsFor(doc string) ([]Mark, error) {
 	return out, nil
 }
 
-// DirectionalRelation is one recorded directional ruling (corrected-by or
-// invalidated-by) as it concerns doc: which side doc is, and the other side.
+// DirectionalRelation is one recorded directional ruling (corrected-by,
+// invalidated-by, seen-in or after) as it concerns doc: which side doc is,
+// and the other side.
 //
-// The direction is stated, not left to be read off a letter. A is the document
-// that is corrected or invalidated; B is the one that does it. A reader asking
-// "what is true about this document" gets two different answers from the same
-// record, and both are needed: "what corrects it" and "what it corrects".
+// The direction is stated, not left to be read off a letter. For corrected-by
+// and invalidated-by, A is the document corrected or invalidated and B is the
+// one that does it; for seen-in, A is the document seen and B the one it was
+// seen in; for after, A is the successor and B the predecessor it presupposes.
+// A reader asking "what is true about this document" gets two different
+// answers from the same record, and both are needed.
 type DirectionalRelation struct {
 	Mark `json:"mark"`
-	// DocIsA is true when doc is the corrected/invalidated side (A).
+	// DocIsA is true when doc is the A side of the ruling.
 	DocIsA bool `json:"doc_is_a"`
 }
 
 // DirectionalRelationsFor returns every directional ruling involving doc,
-// corrected-by first in the order recorded, each with its direction and
-// locator. Both the link going OUT of doc ("it corrects X") and the link
-// coming IN ("it is corrected by Y") are returned — collapsing them into a
-// single winner over the document would be the failure this shape exists to
-// avoid.
+// each with its direction as recorded. Both the link going OUT of doc and the
+// link coming IN are returned — collapsing them into a single winner over the
+// document would be the failure this shape exists to avoid.
 func (s *JudgementStore) DirectionalRelationsFor(doc string) ([]DirectionalRelation, error) {
 	var out []DirectionalRelation
 	for _, m := range s.directional {

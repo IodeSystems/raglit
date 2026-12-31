@@ -541,3 +541,157 @@ func TestInvalidatedByExplicitWordsOnly(t *testing.T) {
 		t.Errorf("direction not kept as the person stored it: %+v", m)
 	}
 }
+
+// sp: seen-in and after keep their direction through PutRelation and replay.
+//
+// Composition test: it records both kinds with A sorting AFTER B (so any
+// canonical-order normalization would flip them), reads them back in the
+// recorded order and in reverse, reopens the store so the trail replays, and
+// re-checks. It also checks the absence cases: an unruled pair is absent,
+// and Supersedes/Locator on either new kind is refused and stores nothing.
+func TestSeenInAndAfterKeepTheirDirectionThroughPutAndReplay(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "raglit-audit.jsonl")
+	js, err := OpenJudgements(audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A is the document seen; B is the container it was seen in. A > B, so
+	// sorting the pair would swap seen and container.
+	seen := Mark{A: "legal.pdf", B: "container.eml", Kind: MarkSeenIn, Note: "attachment"}
+	// A is the successor; B is the predecessor it presupposes. A > B, so
+	// sorting the pair would swap successor and predecessor.
+	after := Mark{A: "z-reply.eml", B: "a-original.eml", Kind: MarkAfter, Note: "answers"}
+	for _, m := range []Mark{seen, after} {
+		if err := js.PutRelation(m); err != nil {
+			t.Fatalf("PutRelation(%+v): %v", m, err)
+		}
+	}
+	// Refused forms store nothing: Supersedes and Locator are not theirs.
+	if err := js.PutRelation(Mark{A: seen.A, B: seen.B, Kind: MarkSeenIn, Supersedes: seen.A}); err == nil {
+		t.Error("accepted Supersedes on a seen-in ruling")
+	}
+	if err := js.PutRelation(Mark{A: after.A, B: after.B, Kind: MarkAfter, Locator: Locator{Page: 1}}); err == nil {
+		t.Error("accepted a Locator on an after ruling")
+	}
+	check := func(js *JudgementStore) {
+		t.Helper()
+		for _, want := range []Mark{seen, after} {
+			for _, order := range [][2]string{{want.A, want.B}, {want.B, want.A}} {
+				m, ok, err := js.Relation(order[0], order[1])
+				if err != nil || !ok {
+					t.Fatalf("Relation(%v): not found (%v)", order, err)
+				}
+				if m.A != want.A || m.B != want.B || m.Kind != want.Kind {
+					t.Fatalf("Relation(%v): direction lost: got %+v, want A=%q B=%q kind=%q", order, m, want.A, want.B, want.Kind)
+				}
+			}
+		}
+		all, err := js.Relations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 2 {
+			t.Fatalf("two directional rulings became %d: %+v", len(all), all)
+		}
+		if _, ok, err := js.Relation("unruled-a.pdf", "unruled-b.pdf"); err != nil || ok {
+			t.Errorf("unruled pair must be absent, got ok=%v err=%v", ok, err)
+		}
+	}
+	check(js)
+	js.Close()
+
+	back, err := OpenJudgements(audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer back.Close()
+	check(back)
+}
+
+// sp: seen-in and after replay from the trail without rebuilding, additively.
+//
+// Composition test: existing copy/version/unrelated rulings are recorded
+// first, then seen-in and after, the store is reopened (replay from
+// raglit-audit.jsonl, no rebuild step exists), and every ruling — the old
+// kinds unchanged, including a copy's canonical order and a version's
+// Supersedes — is asserted. History shows one trail event per pair, and a
+// second reopen changes nothing.
+func TestSeenInAndAfterReplayFromTheTrailWithoutRebuilding(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "raglit-audit.jsonl")
+	js, err := OpenJudgements(audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	puts := []Mark{
+		{A: "z-copy.pdf", B: "a-copy.pdf", Kind: MarkCopy},
+		{A: "a-version.pdf", B: "b-version.pdf", Kind: MarkVersion, Supersedes: "b-version.pdf"},
+		{A: "a-unrelated.pdf", B: "b-unrelated.pdf", Kind: MarkUnrelated},
+		{A: "exhibit.pdf", B: "bundle.pdf", Kind: MarkSeenIn},
+		{A: "part2.pdf", B: "part1.pdf", Kind: MarkAfter},
+	}
+	for _, m := range puts {
+		if err := js.PutRelation(m); err != nil {
+			t.Fatalf("PutRelation(%+v): %v", m, err)
+		}
+	}
+	js.Close()
+
+	assertAll := func(js *JudgementStore) {
+		t.Helper()
+		all, err := js.Relations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != len(puts) {
+			t.Fatalf("replay produced %d rulings, want %d: %+v", len(all), len(puts), all)
+		}
+		byKind := map[MarkKind]Mark{}
+		for _, m := range all {
+			byKind[m.Kind] = m
+		}
+		if m := byKind[MarkCopy]; m.A != "a-copy.pdf" || m.B != "z-copy.pdf" {
+			t.Errorf("existing copy event changed by replay: %+v", m)
+		}
+		if m := byKind[MarkVersion]; m.Supersedes != "b-version.pdf" {
+			t.Errorf("existing version event changed by replay: %+v", m)
+		}
+		if _, ok := byKind[MarkUnrelated]; !ok {
+			t.Errorf("existing unrelated event lost: %+v", all)
+		}
+		if m := byKind[MarkSeenIn]; m.A != "exhibit.pdf" || m.B != "bundle.pdf" {
+			t.Errorf("seen-in did not replay with direction: %+v", m)
+		}
+		if m := byKind[MarkAfter]; m.A != "part2.pdf" || m.B != "part1.pdf" {
+			t.Errorf("after did not replay with direction: %+v", m)
+		}
+		for _, want := range []Mark{{A: "exhibit.pdf", B: "bundle.pdf", Kind: MarkSeenIn}, {A: "part2.pdf", B: "part1.pdf", Kind: MarkAfter}} {
+			hist, err := js.History("relation", pairKey(want.A, want.B))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(hist) != 1 || hist[0].Relation == nil || hist[0].Relation.Kind != want.Kind {
+				t.Errorf("history for %s/%s: want one %q event, got %+v", want.A, want.B, want.Kind, hist)
+			}
+		}
+		if _, ok, err := js.Relation("never-ruled-a.pdf", "never-ruled-b.pdf"); err != nil || ok {
+			t.Errorf("unruled pair must stay absent after replay, got ok=%v err=%v", ok, err)
+		}
+	}
+
+	back, err := OpenJudgements(audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAll(back)
+	back.Close()
+	// A second replay of the same trail lands in the same place: nothing was
+	// rebuilt, migrated or rewritten to make the new kinds appear.
+	again, err := OpenJudgements(audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	assertAll(again)
+}

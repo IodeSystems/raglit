@@ -50,12 +50,11 @@ const (
 	// pair stops coming back as an open question.
 	MarkUnrelated MarkKind = "unrelated"
 
-	// The two kinds below are DIRECTIONAL, and that is what sets them apart from
+	// The kinds below are DIRECTIONAL, and that is what sets them apart from
 	// the three above: copy, version and unrelated read the same either way, so
 	// a pair is one fact and the sides are stored in canonical order. corrected-
-	// by and invalidated-by do not: the later document says something about the
-	// earlier one, and which side is which IS the content. The pair is not
-	// sorted, and the store never collapses it.
+	// by, invalidated-by, seen-in and after do not: which side is which IS the
+	// content. The pair is not sorted, and the store never collapses it.
 	//
 	// MarkCorrectedBy — the earlier document STANDS; a specific thing in it is
 	// wrong, and B states the right answer. A corrected document is still
@@ -66,12 +65,25 @@ const (
 	// rescinded, vacated. The stronger claim, and the one a machine may propose
 	// only from explicit words and never from supersession or overlap.
 	MarkInvalidatedBy MarkKind = "invalidated-by"
+	// MarkSeenIn — A was OBSERVED inside B: an attachment in an email, an
+	// exhibit bound into a filing, a forward quoting its ancestor. A is the
+	// document seen, B is the document it was seen in. It relates two documents
+	// that already exist and mints no identity — that is what separates it
+	// from a slice, which declares a page range to be a document of its own.
+	// It is not a copy: A and B are different documents.
+	MarkSeenIn MarkKind = "seen-in"
+	// MarkAfter — A PRESUPPOSES B: a reply needs the message it answers, part
+	// 2 needs part 1. A is the successor, B the predecessor. It is a DAG edge,
+	// not a line and not a supersession: two documents after the same
+	// predecessor branch, and neither governs the other. It asserts nothing
+	// about whether A contains B.
+	MarkAfter MarkKind = "after"
 )
 
 // Directional reports whether the kind's content lives in which side is which.
 // Those kinds are stored as given, never in canonical order.
 func (k MarkKind) Directional() bool {
-	return k == MarkCorrectedBy || k == MarkInvalidatedBy
+	return k == MarkCorrectedBy || k == MarkInvalidatedBy || k == MarkSeenIn || k == MarkAfter
 }
 
 // Locator names a PART of a document, in the grain vocabulary the corrections
@@ -110,9 +122,11 @@ func (l Locator) Count() int {
 // normalized — it names a side, and which side is the whole content of an
 // ordering.
 //
-// The directional kinds (corrected-by, invalidated-by) are the exception to the
-// normalization: for them A is the document that is corrected or invalidated
-// and B is the document that does it. The store keeps them as recorded, because
+// The directional kinds (corrected-by, invalidated-by, seen-in, after) are the
+// exception to the normalization: for them the sides as given are the content —
+// A is the corrected or invalidated document and B the one that does it, A is
+// the document seen and B the one it was seen in, A is the successor and B the
+// predecessor it presupposes. The store keeps them as recorded, because
 // sorting the pair away would lose the whole content.
 type Mark struct {
 	A    string   `json:"a"`
@@ -123,7 +137,9 @@ type Mark struct {
 	// a real and common state (two undated drafts), not a missing field.
 	Supersedes string `json:"supersedes,omitempty"`
 	// Locator is where IN A the correction or invalidation bites, for a
-	// directional kind at the part grain. Empty is the whole document.
+	// corrected-by or invalidated-by ruling at the part grain. Empty is the
+	// whole document. seen-in and after are whole-document rulings and carry
+	// no locator.
 	Locator Locator `json:"locator,omitempty"`
 	Note    string  `json:"note,omitempty"`
 	By      string  `json:"by,omitempty"`
@@ -231,16 +247,23 @@ func (m Mark) check() error {
 		return fmt.Errorf("a document cannot be a %s of itself", m.Kind)
 	}
 	switch m.Kind {
-	case MarkCopy, MarkVersion, MarkUnrelated, MarkCorrectedBy, MarkInvalidatedBy:
+	case MarkCopy, MarkVersion, MarkUnrelated, MarkCorrectedBy, MarkInvalidatedBy, MarkSeenIn, MarkAfter:
 	default:
-		return fmt.Errorf("unknown kind %q (want copy, version, unrelated, corrected-by or invalidated-by)", m.Kind)
+		return fmt.Errorf("unknown kind %q (want copy, version, unrelated, corrected-by, invalidated-by, seen-in or after)", m.Kind)
 	}
 	if m.Kind.Directional() {
 		if m.Supersedes != "" {
 			return fmt.Errorf("a %s ruling carries its order in the sides; Supersedes is for versions", m.Kind)
 		}
-		if n := m.Locator.Count(); n > 1 {
-			return fmt.Errorf("a locator names ONE part — a region, a page or a unit — got %d", n)
+		switch m.Kind {
+		case MarkCorrectedBy, MarkInvalidatedBy:
+			if n := m.Locator.Count(); n > 1 {
+				return fmt.Errorf("a locator names ONE part — a region, a page or a unit — got %d", n)
+			}
+		case MarkSeenIn, MarkAfter:
+			if m.Locator.Count() > 0 {
+				return fmt.Errorf("a %s ruling is whole-document; only corrected-by and invalidated-by locate a part", m.Kind)
+			}
 		}
 	}
 	if !m.Kind.Directional() && m.Locator.Count() > 0 {
