@@ -166,7 +166,7 @@ func TestExtractFields_ArrayMemberFailureRepromptsThenAcceptsCorrected(t *testin
 	bad := `{"observations":[{"text":"ok","score":1},{"text":42,"score":2}]}`
 	good := `{"observations":[{"text":"ok","score":1},{"text":"fixed","score":2}]}`
 
-	s := storeWithDocs(t, 2)
+	s := storeWithDocs(t, 3)
 	ctx := context.Background()
 	if err := s.SetDocType(DocType{
 		Name:        "inspection",
@@ -178,6 +178,7 @@ func TestExtractFields_ArrayMemberFailureRepromptsThenAcceptsCorrected(t *testin
 	}
 	resolvedAs(t, s, "/corpus/scan_000.pdf", "inspection")
 	resolvedAs(t, s, "/corpus/scan_001.pdf", "inspection")
+	resolvedAs(t, s, "/corpus/scan_002.pdf", "inspection")
 
 	// A member that breaks its items schema passes the top-level validator
 	// (it never descends into arrays) but must be rejected at accept, so the
@@ -225,6 +226,21 @@ func TestExtractFields_ArrayMemberFailureRepromptsThenAcceptsCorrected(t *testin
 	}
 	if !stored.Empty() {
 		t.Errorf("persistently malformed array was stored: %+v", stored)
+	}
+
+	// An empty array has no members to check: accepted on the first call,
+	// not rejected for having nothing to validate.
+	c3 := &fieldsChatter{reply: `{"observations":[]}`}
+	s.SetIdentifier(NewIdentifier(c3, "m"))
+	emptyGot, err := s.ExtractFields(ctx, "/corpus/scan_002.pdf", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c3.calls != 1 {
+		t.Errorf("empty array calls = %d, want 1", c3.calls)
+	}
+	if string(emptyGot.Fields) != `{"observations":[]}` {
+		t.Errorf("empty array stored fields = %s, want it unchanged", emptyGot.Fields)
 	}
 }
 
