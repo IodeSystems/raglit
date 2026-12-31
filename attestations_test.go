@@ -1,8 +1,10 @@
 package raglit
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/iodesystems/raglit/attest"
 )
@@ -104,6 +106,79 @@ func TestAttestationsForUnitKeepsHistory(t *testing.T) {
 	}
 	if rows[0].Kind != string(attest.Confirmed) || rows[1].Kind != string(attest.Retract) {
 		t.Errorf("history out of order: %s then %s", rows[0].Kind, rows[1].Kind)
+	}
+}
+
+// A packet that cited the machine caption must still resolve against the
+// log after a person corrects it: the correction is keyed on the old
+// caption's unit id, so CitedCaption(oldUnit) finds it, beside the
+// in-force (corrected) identity. The in-force unit itself has no entry
+// yet — absence, not an error.
+func TestCitedCaptionResolvesByUnitIDAfterCorrection(t *testing.T) {
+	s := storeWithDoc(t)
+	ctx := context.Background()
+	const path = "/corpus/0428_001.pdf"
+	const hash = "sha256:transcript-v1"
+
+	machine := machineIdentity()
+	machine.TextHash = hash
+	if err := s.SetDocumentIdentity(ctx, path, machine); err != nil {
+		t.Fatal(err)
+	}
+	oldUnit := CaptionUnitID(machine.Name, hash)
+
+	const corrected = "The purchase and sale agreement, corrected by hand"
+	if _, err := s.RecordIdentity(ctx, path, DocIdentity{Name: corrected}, "carl"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.CitedCaption(path, oldUnit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Doc != path || got.Unit != oldUnit {
+		t.Fatalf("CitedCaption = %+v, want doc=%q unit=%q", got, path, oldUnit)
+	}
+	if len(got.Entries) != 1 {
+		t.Fatalf("entries = %+v, want the one corrected entry for the old unit", got.Entries)
+	}
+	r := got.Entries[0]
+	if r.Doc != path || r.Seq != 1 || r.Unit != oldUnit || r.Kind != string(attest.Corrected) ||
+		r.Text != corrected || r.RuledBy != "carl" || r.Auth != "" {
+		t.Errorf("entry = %+v, want seq=1 unit=%q kind=corrected text=%q ruled_by=carl auth empty", r, oldUnit, corrected)
+	}
+	if _, err := time.Parse(time.RFC3339, r.RuledAt); err != nil {
+		t.Errorf("ruled_at = %q, want RFC3339: %v", r.RuledAt, err)
+	}
+	// Beside the log: the in-force caption is the correction, a different
+	// unit than the one cited.
+	if got.Current.Name != corrected || got.Current.TextHash != hash {
+		t.Errorf("Current = %+v, want the corrected caption over %q", got.Current, hash)
+	}
+	if CaptionUnitID(got.Current.Name, got.Current.TextHash) == oldUnit {
+		t.Error("in-force caption hashes to the cited (old) unit id")
+	}
+
+	// Absence: the in-force unit has no log entry yet, and a unit nobody
+	// recorded does not resolve — but both still report the current caption.
+	for _, unit := range []string{CaptionUnitID(corrected, hash), "no-such-unit"} {
+		got, err := s.CitedCaption(path, unit)
+		if err != nil {
+			t.Fatalf("CitedCaption(%q): %v", unit, err)
+		}
+		if len(got.Entries) != 0 {
+			t.Errorf("CitedCaption(%q) entries = %+v, want none", unit, got.Entries)
+		}
+		if got.Current.Name != corrected {
+			t.Errorf("CitedCaption(%q) Current = %+v, want the corrected caption", unit, got.Current)
+		}
+	}
+
+	if _, err := s.CitedCaption("/corpus/unknown.pdf", oldUnit); err == nil {
+		t.Error("CitedCaption for an unknown document: got no error")
+	}
+	if _, err := s.CitedCaption(path, ""); err == nil {
+		t.Error("CitedCaption with an empty unit id: got no error")
 	}
 }
 

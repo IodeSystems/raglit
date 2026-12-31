@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/iodesystems/raglit/attest"
 )
@@ -137,6 +138,40 @@ func (s *Store) AttestationsForUnit(doc, unit string) ([]AttestationRow, error) 
 		return nil, err
 	}
 	return scanAttestations(rows)
+}
+
+// CitedCaption resolves a caption cited by unit id against the attestations
+// log, beside the caption currently in force.
+//
+// The unit id is the content address CaptionUnitID computed for the caption
+// as cited (its gen_name over its gen_text_hash), so a citation made before
+// a correction still resolves after it: the correction appended a
+// `corrected` entry keyed on the old unit id carrying the new caption as
+// its text, and Entries returns every such entry for the cited unit in log
+// order. Entries is empty when the log holds no entry for the unit — for
+// example the in-force caption, which nobody has corrected yet — which is
+// an absence, not an error: Current still reports what is in force now.
+// An unknown document is an error, as DocumentIdentity's is.
+type CitedCaption struct {
+	Doc     string
+	Unit    string
+	Entries []AttestationRow
+	Current DocIdentity
+}
+
+func (s *Store) CitedCaption(doc, unit string) (CitedCaption, error) {
+	if strings.TrimSpace(unit) == "" {
+		return CitedCaption{}, fmt.Errorf("raglit: a cited caption needs a unit id")
+	}
+	entries, err := s.AttestationsForUnit(doc, unit)
+	if err != nil {
+		return CitedCaption{}, err
+	}
+	cur, err := s.DocumentIdentity(doc)
+	if err != nil {
+		return CitedCaption{}, err
+	}
+	return CitedCaption{Doc: doc, Unit: unit, Entries: entries, Current: cur}, nil
 }
 
 func scanAttestations(rows *sql.Rows) ([]AttestationRow, error) {
