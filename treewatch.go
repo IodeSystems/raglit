@@ -126,8 +126,9 @@ func watchTree(ctx context.Context, root string, r TreeRules, o WatchOptions, fn
 	return w, nil
 }
 
-// Rescan reports everything selected, as one burst (Changes with no Paths),
-// as soon as MinInterval allows.
+// Rescan reports everything selected, as one burst (Changes with no Paths).
+// It is debounced like other events, so Rescans arriving before the burst
+// fires coalesce into one.
 func (w *TreeWatcher) Rescan() {
 	select {
 	case w.rescanC <- struct{}{}:
@@ -283,7 +284,7 @@ func (w *TreeWatcher) loop(ctx context.Context) {
 	}()
 	o := w.opts
 	pending := map[string]bool{}
-	full, urgent := false, false
+	full := false
 	reportDegraded := w.isDegraded()
 	var first, last, lastEmit time.Time
 
@@ -326,7 +327,7 @@ func (w *TreeWatcher) loop(ctx context.Context) {
 		if c := first.Add(o.MaxDelay); c.Before(due) {
 			due = c
 		}
-		if urgent || reportDegraded {
+		if reportDegraded {
 			due = time.Now()
 		}
 		if !lastEmit.IsZero() {
@@ -349,7 +350,7 @@ func (w *TreeWatcher) loop(ctx context.Context) {
 		}
 		pending = map[string]bool{}
 		hadFull := full
-		full, urgent, reportDegraded = false, false, false
+		full, reportDegraded = false, false
 		first, last = time.Time{}, time.Time{}
 		if len(c.Paths) == 0 && !hadFull && !c.Degraded {
 			return
@@ -391,13 +392,31 @@ func (w *TreeWatcher) loop(ctx context.Context) {
 				log.Printf("raglit: watch %s: %v", w.root, err)
 			}
 		case <-w.rescanC:
-			full, urgent = true, true
+			full = true
 			note(time.Now())
 		case <-w.touchC:
 			resetIdle()
 			continue
 		case <-timer.C:
-			emit()
+			// A Rescan that arrived while the timer was already ready
+			// must join this burst, not start a second one: drain any
+			// pending rescan and reschedule from its arrival instead
+			// of emitting. The bottom of the loop reschedules.
+			drained := false
+		drain:
+			for {
+				select {
+				case <-w.rescanC:
+					full = true
+					note(time.Now())
+					drained = true
+				default:
+					break drain
+				}
+			}
+			if !drained {
+				emit()
+			}
 		case <-idleC:
 			return
 		}
