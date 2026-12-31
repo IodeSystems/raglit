@@ -17,9 +17,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -369,6 +371,7 @@ func buildGatHandler(reg *raglit.Registry, lf *llmFlags, home raglit.Home, defLi
 	gat.Register(api, g, op("emailThread", http.MethodGet, "/api/email", "A mail archive as a thread: messages, enclosure depth, every header, and its attachments."), emailThreadOp(reg))
 	gat.Register(api, g, op("modelChannels", http.MethodGet, "/api/channels", "Per-model admission channels: the learned width, what is in flight, and how much backpressure taught it."), modelChannelsOp(lf))
 	gat.Register(api, g, op("search", http.MethodGet, "/search", "Search index(es); RRF-merged, best first."), searchOp(reg, watch, defLimit))
+	gat.Register(api, g, op("vectorStoreSearch", http.MethodPost, "/v1/vector_stores/{index}/search", "Search one vector store; read-only, results keyed by index."), vectorStoreSearchOp(reg, defLimit))
 	gat.Register(api, g, op("searchFigures", http.MethodGet, "/search-figures", "Semantic search over figures (MCP search_figures)."), searchFiguresOp(reg, defLimit))
 	gat.Register(api, g, op("ingest", http.MethodPost, "/ingest", "Queue targets for lazy ingestion."), ingestOp(reg, fp))
 	gat.Register(api, g, op("syncProject", http.MethodPost, "/api/sync", "Bring a project's configured indexes in step with their roots: queue new and changed files, remove documents whose files are gone."), syncOp(reg))
@@ -830,6 +833,10 @@ type searchIn struct {
 type searchOut struct {
 	Body struct {
 		Hits []hitRow `json:"hits"`
+		// Results is the convention shape (id/title/url) next to Hits, built
+		// from the same merged hits in the same order. Hits stays the full
+		// raglit row; Results is what a search+fetch-convention client reads.
+		Results []searchResult `json:"results"`
 		// Covers is what the searched indexes DO hold, present only when the
 		// search found nothing. See the same block in serve.go: an empty result
 		// is indistinguishable from a badly phrased query, and an agent that
@@ -868,6 +875,94 @@ func searchHitRow(ih indexedHit) hitRow {
 		Caveat: h.Caveat(), Trust: h.Trust, Rel: h.Path, Refs: h.Refs,
 		Similarity: h.Similarity, MatchedTerms: h.Matched, QueryTerms: h.QueryTerms,
 	}
+}
+
+// searchResult is the conventional search result: id, title, url. The id
+// names the index and the root-relative document path, so a fetch can be
+// addressed without the caller knowing which index held the hit. Score is
+// preserved per-mode — a hybrid fused rank is not a 0-1 probability, and
+// normalising it here would make two modes' scores look comparable when
+// they are not. Caveat/trust/origin survive in Metadata, or a model's
+// reading would be presented as the record.
+type searchResult struct {
+	ID       string               `json:"id"`
+	Title    string               `json:"title"`
+	URL      string               `json:"url"`
+	Score    float64              `json:"score"`
+	Snippet  string               `json:"snippet,omitempty"`
+	Metadata searchResultMetadata `json:"metadata"`
+}
+
+type searchResultMetadata struct {
+	Index      string           `json:"index"`
+	DocID      string           `json:"doc_id"`
+	Rel        string           `json:"rel,omitempty"`
+	Root       string           `json:"root,omitempty"`
+	Page       int              `json:"page,omitempty"`
+	Origin     string           `json:"origin,omitempty"`
+	Caveat     string           `json:"caveat,omitempty"`
+	Trust      *raglit.HitTrust `json:"trust,omitempty"`
+	Name       string           `json:"name,omitempty"`
+	Kind       string           `json:"kind,omitempty"`
+	Similarity *float64         `json:"similarity,omitempty"`
+}
+
+func searchResultFromRow(row hitRow) searchResult {
+	id := row.Index + ":" + row.Rel
+	if row.Rel == "" {
+		id = row.Index + ":" + row.DocID
+	}
+	return searchResult{
+		ID: id, Title: row.Title,
+		URL:   "/api/get-document?index=" + url.QueryEscape(row.Index) + "&path=" + url.QueryEscape(row.DocID),
+		Score: row.Score, Snippet: row.Snippet,
+		Metadata: searchResultMetadata{
+			Index: row.Index, DocID: row.DocID, Rel: row.Rel, Root: row.Root,
+			Page: row.Page, Origin: row.Origin, Caveat: row.Caveat, Trust: row.Trust,
+			Name: row.Name, Kind: row.Kind, Similarity: row.Similarity,
+		},
+	}
+}
+
+// enrichHitRows renders merged hits as the full hitRow and the convention
+// searchResult, in the same order, enriching each with its document's
+// display path and identity once per index/document. Pure reads.
+func enrichHitRows(ctx context.Context, reg *raglit.Registry, merged []indexedHit) ([]hitRow, []searchResult) {
+	hits := make([]hitRow, 0, len(merged))
+	results := make([]searchResult, 0, len(merged))
+	// Per index and per document, once: a page of hits is mostly a few
+	// documents several times over.
+	views := map[string]*docView{}
+	idents := map[string]raglit.DocIdentity{}
+	for _, ih := range merged {
+		row := searchHitRow(ih)
+		h := ih.hit
+		if st, err := reg.Read(ctx, ih.index); err == nil {
+			v, ok := views[ih.index]
+			if !ok {
+				if vv, verr := indexView(st); verr == nil {
+					v = &vv
+				}
+				views[ih.index] = v
+			}
+			if v != nil {
+				row.Rel, row.Root = v.rel(h.Path), v.Root
+			}
+			key := ih.index + "\x00" + h.Path
+			id, seen := idents[key]
+			if !seen {
+				id, _ = st.DocumentIdentity(h.Path)
+				idents[key] = id
+			}
+			row.Name, row.Kind, row.NameSource, row.NameModel = id.Name, id.Kind, id.Source, id.Model
+			if h.Origin == "identity" && id.Summary != "" {
+				row.Summary = clip(oneLine(id.Summary), 300)
+			}
+		}
+		hits = append(hits, row)
+		results = append(results, searchResultFromRow(row))
+	}
+	return hits, results
 }
 
 func searchOp(reg *raglit.Registry, watch *watcher, defLimit int) func(context.Context, *searchIn) (*searchOut, error) {
@@ -949,41 +1044,10 @@ func searchOp(reg *raglit.Registry, watch *watcher, defLimit int) func(context.C
 			return nil, huma.Error400BadRequest("search by meaning is not set up here (no embedding model); use exact-word search")
 		}
 		out := &searchOut{}
-		out.Body.Hits = []hitRow{}
 		out.Body.Searched, out.Body.Skipped = searched, skipped
 		out.Body.Facets = facetSumList(facetSum)
-		// Per index and per document, once: a page of hits is mostly a few
-		// documents several times over.
-		views := map[string]*docView{}
-		idents := map[string]raglit.DocIdentity{}
 		merged := rrfMerge(lists, limit)
-		for _, ih := range merged {
-			row := searchHitRow(ih)
-			h := ih.hit
-			if st, err := reg.Read(ctx, ih.index); err == nil {
-				v, ok := views[ih.index]
-				if !ok {
-					if vv, verr := indexView(st); verr == nil {
-						v = &vv
-					}
-					views[ih.index] = v
-				}
-				if v != nil {
-					row.Rel, row.Root = v.rel(h.Path), v.Root
-				}
-				key := ih.index + "\x00" + h.Path
-				id, seen := idents[key]
-				if !seen {
-					id, _ = st.DocumentIdentity(h.Path)
-					idents[key] = id
-				}
-				row.Name, row.Kind, row.NameSource, row.NameModel = id.Name, id.Kind, id.Source, id.Model
-				if h.Origin == "identity" && id.Summary != "" {
-					row.Summary = clip(oneLine(id.Summary), 300)
-				}
-			}
-			out.Body.Hits = append(out.Body.Hits, row)
-		}
+		out.Body.Hits, out.Body.Results = enrichHitRows(ctx, reg, merged)
 		if len(out.Body.Hits) == 0 {
 			out.Body.Covers = coversFor(reg, plan.names, in.Path)
 		}
@@ -998,6 +1062,97 @@ func searchOp(reg *raglit.Registry, watch *watcher, defLimit int) func(context.C
 		// event with the trigger step (prompt / tool_use) so the quality log
 		// can say what caused the documents to appear.
 		recordSurface(watch, ctx, "", in.TriggerStep, in.Mode, in.Index, in.Session, logHits, searched)
+		return out, nil
+	}
+}
+
+// vectorStoreSearchIn is POST /v1/vector_stores/{index}/search: one store,
+// one query. Read-only — it only reads the index, like /search.
+type vectorStoreSearchIn struct {
+	Index string `path:"index"`
+	Body  struct {
+		Query         string `json:"query,omitempty"`
+		Q             string `json:"q,omitempty"` // alias for query
+		Limit         int    `json:"n,omitempty"`
+		MaxNumResults int    `json:"max_num_results,omitempty"`
+		Mode          string `json:"mode,omitempty" doc:"bm25 | vec | hybrid; empty: hybrid on an index with embeddings, else bm25"`
+		Path          string `json:"path,omitempty"`
+	}
+}
+
+type vectorStoreSearchOut struct {
+	Body struct {
+		// Index is the store searched: results are keyed by it, and every
+		// result's id and metadata carry it too.
+		Index    string         `json:"index"`
+		Results  []searchResult `json:"results"`
+		Hits     []hitRow       `json:"hits"`
+		Searched []string       `json:"searched"`
+	}
+}
+
+func vectorStoreSearchOp(reg *raglit.Registry, defLimit int) func(context.Context, *vectorStoreSearchIn) (*vectorStoreSearchOut, error) {
+	return func(ctx context.Context, in *vectorStoreSearchIn) (*vectorStoreSearchOut, error) {
+		query := in.Body.Query
+		if query == "" {
+			query = in.Body.Q
+		}
+		if query == "" {
+			return nil, huma.Error400BadRequest("query is required")
+		}
+		limit := in.Body.Limit
+		if limit <= 0 {
+			limit = in.Body.MaxNumResults
+		}
+		if limit <= 0 {
+			limit = defLimit
+		}
+		if missing := missingNamed(ctx, reg, in.Index); len(missing) > 0 {
+			return nil, missingIndexError(missing)
+		}
+		// A named store that does not exist is a 404, not an empty result:
+		// unlike /search (which opens an unknown name empty), this endpoint
+		// must not create an index as a side effect of a read.
+		if resolved := uniqueLocal(reg.Names(), strings.TrimSpace(in.Index)); !slices.Contains(reg.Names(), resolved) {
+			return nil, huma.Error404NotFound(fmt.Sprintf("no index %q", in.Index))
+		}
+		// One store only: no sibling fan-out. A branch index still reads
+		// through its parent overlay inside the store itself.
+		plan := planSearch(ctx, reg, in.Index, false)
+		byMeaning := in.Body.Mode == "vec" || in.Body.Mode == "hybrid"
+		meaningful := 0
+		searched := []string{}
+		lists := map[string][]raglit.Hit{}
+		for _, name := range plan.names {
+			st, err := reg.Read(ctx, name)
+			if err != nil {
+				continue
+			}
+			if byMeaning && !st.CanSearchByMeaning() {
+				continue
+			}
+			meaningful++
+			searched = append(searched, name)
+			flt := raglit.SearchFilter{PathPrefix: in.Body.Path}
+			var hits []raglit.Hit
+			mode := searchMode(st, in.Body.Mode)
+			if plan.own[name] {
+				hits, err = st.SearchOwnLayerFiltered(ctx, query, mode, flt, limit)
+			} else {
+				hits, err = searchByFilter(ctx, st, query, mode, flt, limit)
+			}
+			if err != nil {
+				return nil, huma.Error500InternalServerError("search", err)
+			}
+			lists[name] = hits
+		}
+		if byMeaning && meaningful == 0 && len(plan.names) > 0 {
+			return nil, huma.Error400BadRequest("search by meaning is not set up here (no embedding model); use exact-word search")
+		}
+		out := &vectorStoreSearchOut{}
+		out.Body.Index = in.Index
+		out.Body.Searched = searched
+		out.Body.Hits, out.Body.Results = enrichHitRows(ctx, reg, rrfMerge(lists, limit))
 		return out, nil
 	}
 }

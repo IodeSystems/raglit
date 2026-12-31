@@ -449,7 +449,23 @@ func TestAuth_RegisterUploadSearch(t *testing.T) {
 	}
 	// The daemon MCP's selector for a project: every readable index, base once.
 	b = search(bob, "index="+ra.Namespace+"__*")
-	if strings.Count(b, `"title":"base.md"`) != 1 || strings.Contains(b, "secret.md") || !strings.Contains(b, "shared.md") {
+	// Count hits, not raw occurrences: results mirrors hits, so a title now
+	// appears once per shape. The dedup property is that hits carry base once.
+	var nsOut struct {
+		Hits []struct {
+			Title string `json:"title"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(b), &nsOut); err != nil {
+		t.Fatalf("namespace search unmarshal: %v\n%s", err, clip(b, 400))
+	}
+	baseHits := 0
+	for _, h := range nsOut.Hits {
+		if h.Title == "base.md" {
+			baseHits++
+		}
+	}
+	if baseHits != 1 || strings.Contains(b, "secret.md") || !strings.Contains(b, "shared.md") {
 		t.Fatalf("namespace search: want base once, alice's public note, not her private one:\n%s", clip(b, 1200))
 	}
 	_, body := doAs(t, "GET", srv.URL+"/api/projects/lookup?id=rootsha", bob, "")

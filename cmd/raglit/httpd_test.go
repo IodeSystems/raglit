@@ -1334,3 +1334,127 @@ func TestHttpdHeldPortExitsBeforeSetup(t *testing.T) {
 		}
 	}
 }
+
+// TestVectorStoresSearchReturnsResultsKeyedByIndex proves the conventional
+// endpoint: POST /v1/vector_stores/{index}/search returns results keyed by
+// index (top-level index, per-result id and metadata), next to hits, with
+// scores preserved per-mode, and writes nothing (job queue and index counts
+// are unchanged). It also proves /search carries results next to hits.
+func TestVectorStoresSearchReturnsResultsKeyedByIndex(t *testing.T) {
+	srv, reg := gatTestServer(t)
+	st, err := reg.Get("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobsBefore, err := st.Jobs("all", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexesBefore := httpGet(t, srv.URL+"/indexes")
+
+	post := func(url, body string) (int, string) {
+		resp, err := http.Post(url, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	code, body := post(srv.URL+"/v1/vector_stores/default/search", `{"query":"refresh token","max_num_results":1}`)
+	if code != http.StatusOK {
+		t.Fatalf("vector-store search → %d\n%s", code, clip(body, 400))
+	}
+	var out struct {
+		Index   string `json:"index"`
+		Results []struct {
+			ID       string  `json:"id"`
+			Title    string  `json:"title"`
+			URL      string  `json:"url"`
+			Score    float64 `json:"score"`
+			Snippet  string  `json:"snippet"`
+			Metadata struct {
+				Index  string `json:"index"`
+				DocID  string `json:"doc_id"`
+				Origin string `json:"origin"`
+				Caveat string `json:"caveat"`
+			} `json:"metadata"`
+		} `json:"results"`
+		Hits []struct {
+			Index string  `json:"index"`
+			DocID string  `json:"doc_id"`
+			Title string  `json:"title"`
+			Score float64 `json:"score"`
+		} `json:"hits"`
+		Searched []string `json:"searched"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatalf("unmarshal vector-store search: %v\n%s", err, clip(body, 400))
+	}
+	if out.Index != "default" {
+		t.Fatalf("index = %q, want %q (results keyed by index)\n%s", out.Index, "default", clip(body, 400))
+	}
+	if len(out.Results) != 1 || len(out.Hits) != 1 {
+		t.Fatalf("results=%d hits=%d, want 1 each\n%s", len(out.Results), len(out.Hits), clip(body, 400))
+	}
+	r, h := out.Results[0], out.Hits[0]
+	if !strings.HasPrefix(r.ID, "default:") || !strings.Contains(r.ID, "notes") {
+		t.Fatalf("result id = %q, want default:<path to notes>", r.ID)
+	}
+	if r.Title != "Notes" || h.Title != "Notes" {
+		t.Fatalf("titles: result %q hit %q, want Notes", r.Title, h.Title)
+	}
+	if !strings.Contains(r.URL, "/api/get-document") || !strings.Contains(r.URL, "index=default") || !strings.Contains(r.URL, "notes") {
+		t.Fatalf("result url = %q, want a fetchable get-document URL for this index", r.URL)
+	}
+	if r.Score != h.Score {
+		t.Fatalf("result score %v != hit score %v: score must be preserved, not normalised", r.Score, h.Score)
+	}
+	if r.Metadata.Index != "default" || !strings.Contains(r.Metadata.DocID, "notes") {
+		t.Fatalf("result metadata = %+v, want index default and the notes doc_id", r.Metadata)
+	}
+	if !strings.Contains(r.Snippet, "refresh token") {
+		t.Fatalf("result snippet = %q, want the hit text", r.Snippet)
+	}
+	if len(out.Searched) != 1 || out.Searched[0] != "default" {
+		t.Fatalf("searched = %v, want [default]", out.Searched)
+	}
+
+	code, body = post(srv.URL+"/v1/vector_stores/default/search", `{"query":"zzznomatch"}`)
+	if code != http.StatusOK || !strings.Contains(body, `"index":"default"`) || !strings.Contains(body, `"results":[]`) {
+		t.Fatalf("empty search → %d\n%s", code, clip(body, 400))
+	}
+
+	if code, body := post(srv.URL+"/v1/vector_stores/default/search", `{}`); code != http.StatusBadRequest {
+		t.Fatalf("no query → %d, want 400\n%s", code, clip(body, 300))
+	}
+	if code, body := post(srv.URL+"/v1/vector_stores/no-such/search", `{"query":"refresh token"}`); code != http.StatusNotFound {
+		t.Fatalf("unknown index → %d, want 404\n%s", code, clip(body, 300))
+	}
+
+	jobsAfter, err := st.Jobs("all", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobsAfter) != len(jobsBefore) {
+		t.Fatalf("jobs before=%d after=%d: vector-store search wrote", len(jobsBefore), len(jobsAfter))
+	}
+	if got := httpGet(t, srv.URL+"/indexes"); got != indexesBefore {
+		t.Fatalf("/indexes changed across a read-only search:\nbefore %s\nafter  %s", clip(indexesBefore, 300), clip(got, 300))
+	}
+
+	var plain struct {
+		Hits    []json.RawMessage `json:"hits"`
+		Results []map[string]any  `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(httpGet(t, srv.URL+"/search?index=default&q=refresh%20token")), &plain); err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Results) == 0 || len(plain.Results) != len(plain.Hits) {
+		t.Fatalf("/search: results=%d hits=%d, want results next to hits in lockstep", len(plain.Results), len(plain.Hits))
+	}
+	if plain.Results[0]["title"] != "Notes" {
+		t.Fatalf("/search results[0] = %v, want title Notes", plain.Results[0])
+	}
+}
