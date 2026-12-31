@@ -69,9 +69,15 @@ func runMark(args []string) error {
 		return err
 	}
 	if len(pos) != 3 {
-		return fmt.Errorf("mark: want <A> <B> <copy|version|unrelated|corrected-by|invalidated-by>")
+		return fmt.Errorf("mark: want <A> <B> <copy|version|unrelated|corrected-by|invalidated-by|seen-in|after>")
 	}
 	a, b, kind := pos[0], pos[1], raglit.MarkKind(pos[2])
+	switch kind {
+	case raglit.MarkCopy, raglit.MarkVersion, raglit.MarkUnrelated,
+		raglit.MarkCorrectedBy, raglit.MarkInvalidatedBy, raglit.MarkSeenIn, raglit.MarkAfter:
+	default:
+		return fmt.Errorf("mark: unknown kind %q (want copy, version, unrelated, corrected-by, invalidated-by, seen-in or after)", kind)
+	}
 
 	js, err2 := openJudgements()
 	if err2 != nil {
@@ -100,7 +106,12 @@ func runMark(args []string) error {
 	if err := js.PutRelation(m); err != nil {
 		return fmt.Errorf("mark: %w", err)
 	}
-	fmt.Printf("%s: %s\n     %s\n", kind, m.A, m.B)
+	if kind.Directional() {
+		// The order IS the ruling: A seen-in B / A after B, as given.
+		fmt.Printf("%s %s %s\n", m.A, kind, m.B)
+	} else {
+		fmt.Printf("%s: %s\n     %s\n", kind, m.A, m.B)
+	}
 	if m.Supersedes != "" {
 		fmt.Printf("  governed by %s\n", m.Supersedes)
 	}
@@ -120,7 +131,7 @@ func parseLocator(s string, kind raglit.MarkKind) (raglit.Locator, error) {
 	if s == "" {
 		return raglit.Locator{}, nil
 	}
-	if !kind.Directional() {
+	if kind != raglit.MarkCorrectedBy && kind != raglit.MarkInvalidatedBy {
 		return raglit.Locator{}, fmt.Errorf("--locator is for corrected-by and invalidated-by, not %s", kind)
 	}
 	if i := strings.IndexByte(s, ':'); i > 0 && (s[:i] == "page" || s[:i] == "Page") {
@@ -284,9 +295,8 @@ func runMarks(args []string) error {
 
 func printMark(m raglit.Mark) {
 	if m.Kind.Directional() {
-		// The order IS the ruling here: say it, rather than leaving two paths
-		// on two lines to be read back for which is which.
-		fmt.Printf("%-15s %s  %s  %s\n", m.Kind, m.A, m.Kind, m.B)
+		// The order IS the ruling here: A seen-in B / A after B, as given.
+		fmt.Printf("%s %s %s\n", m.A, m.Kind, m.B)
 	} else {
 		fmt.Printf("%-10s %s\n%-10s %s\n", m.Kind, m.A, "", m.B)
 	}
