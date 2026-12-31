@@ -366,3 +366,62 @@ func TestFigureGateBornDigitalEmbeddedImageEscalates(t *testing.T) {
 		}
 	})
 }
+
+// Nil-client (tesseract-only) PageAsSeen: with no vision model configured a
+// successful cheap read is accepted as-is — clean or gibberish, trimmed,
+// under the cheap engine's name, with no shrinks — because there is nothing
+// to escalate to. A cheap-engine error has nowhere to fall through to, so
+// it surfaces as the no-vision-model error. Hermetic: stubEngine stands in
+// for the binary, so no tesseract on PATH is needed.
+func TestOCR_PageAsSeen_NilClient(t *testing.T) {
+	const clean = "The quarterly report shows revenue grew twelve percent over the period."
+	const gibberish = "brqwx ttttt zxcvb knmpq wrtgh sdfgh jklmn bcdfg pqrst vwxyz"
+
+	t.Run("clean cheap read accepted trimmed", func(t *testing.T) {
+		o := &OCR{Cheap: stubEngine{name: "tesseract", po: PageOCR{Text: "  " + clean + "  \n", MeanConfidence: 0.97, BoxCount: 6}}}
+		text, engine, shrinks, err := o.PageAsSeen(context.Background(), PageImage{Page: 1, Mime: "image/png", Data: []byte("x")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text != clean {
+			t.Errorf("text = %q, want trimmed %q", text, clean)
+		}
+		if engine != "tesseract" {
+			t.Errorf("engine = %q, want %q", engine, "tesseract")
+		}
+		if shrinks != 0 {
+			t.Errorf("shrinks = %d, want 0", shrinks)
+		}
+	})
+
+	t.Run("gibberish cheap read still accepted", func(t *testing.T) {
+		o := &OCR{Cheap: stubEngine{name: "tesseract", po: PageOCR{Text: "  " + gibberish + "\n", MeanConfidence: 0.92, BoxCount: 10}}}
+		text, engine, shrinks, err := o.PageAsSeen(context.Background(), PageImage{Page: 1, Mime: "image/png", Data: []byte("x")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text != gibberish {
+			t.Errorf("text = %q, want trimmed %q", text, gibberish)
+		}
+		if engine != "tesseract" {
+			t.Errorf("engine = %q, want %q", engine, "tesseract")
+		}
+		if shrinks != 0 {
+			t.Errorf("shrinks = %d, want 0", shrinks)
+		}
+	})
+
+	t.Run("cheap-engine error reports needing the vision model", func(t *testing.T) {
+		o := &OCR{Cheap: stubEngine{name: "tesseract", err: errors.New("exec: not found")}}
+		text, engine, shrinks, err := o.PageAsSeen(context.Background(), PageImage{Page: 1, Mime: "image/png", Data: []byte("x")})
+		if err == nil {
+			t.Fatal("cheap-engine error with no vision model configured was accepted")
+		}
+		if !strings.Contains(err.Error(), "needs the vision model but none is configured") {
+			t.Errorf("err = %v, want the no-vision-model error", err)
+		}
+		if text != "" || engine != "" || shrinks != 0 {
+			t.Errorf("got (%q, %q, %d), want empty result on error", text, engine, shrinks)
+		}
+	})
+}
