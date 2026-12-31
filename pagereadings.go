@@ -198,6 +198,54 @@ func RecordReadingsInto(js Judgements, s *Store) {
 	})
 }
 
+// reconcileRetainedReadingsTx gates person-made readings retained by
+// DeleteDocument (branch.go) on the content_hash a re-ingest just recorded.
+//
+// Only readings stamped at removal (content_hash != ”) are gated: a reading
+// recorded for a live document was never retained, and its hash is not the
+// removal-time hash. A stamped reading whose hash differs from the new one
+// describes bytes the document no longer is, so it loses the active seat —
+// the row stays as history, inactive, and a machine reading may now take the
+// page. A stamped reading whose hash matches is the same content, so the
+// newest such reading per page takes the active seat again; any other active
+// reading on that page yields, preserving exactly one active reading per
+// page. A newer unstamped person-made reading on the page is not unseated:
+// it was made after removal, against the document as it now stands.
+//
+// An empty new hash carries no evidence of a change, so it gates nothing.
+func reconcileRetainedReadingsTx(ctx context.Context, tx *sql.Conn, path, hash string) error {
+	if hash == "" {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE page_readings SET active = 0
+		   WHERE doc = ? AND source != 'machine' AND content_hash != '' AND content_hash != ? AND active = 1`,
+		path, hash); err != nil {
+		return err
+	}
+	// Same hash: clear the seat on every page holding a matching retained
+	// reading, then seat only the newest matching reading on each such page.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE page_readings SET active = 0
+		   WHERE doc = ? AND source != 'machine' AND content_hash = ? AND active = 1`,
+		path, hash); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE page_readings SET active = 1
+		   WHERE doc = ? AND source != 'machine' AND content_hash = ?
+		     AND seq = (SELECT MAX(seq) FROM page_readings p2
+		                 WHERE p2.doc = page_readings.doc AND p2.page = page_readings.page
+		                   AND p2.source != 'machine' AND p2.content_hash = ?)
+		     AND NOT EXISTS (SELECT 1 FROM page_readings p3
+		                      WHERE p3.doc = page_readings.doc AND p3.page = page_readings.page
+		                        AND p3.source != 'machine' AND p3.content_hash = ''
+		                        AND p3.seq > page_readings.seq)`, path, hash, hash); err != nil {
+		return err
+	}
+	return nil
+}
+
 // DocReadingHistory returns every recorded reading of every page of one
 // document, in page then arrival order.
 //

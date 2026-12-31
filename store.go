@@ -184,9 +184,18 @@ func (s *Store) DocumentHash(path string) (string, error) {
 }
 
 // SetDocumentHash records a document's source-content hash after a successful
-// ingest, so an unchanged re-ingest can be skipped.
+// ingest, so an unchanged re-ingest can be skipped. It is the common funnel
+// for a re-ingest's hash (the worker calls it on every path that ingests), so
+// it also reconciles person-made page readings retained at removal against
+// the new hash: matching readings are reapplied, changed ones invalidated.
 func (s *Store) SetDocumentHash(path, hash string) error {
-	return s.q.SetDocumentHash(context.Background(), gen.SetDocumentHashParams{ContentHash: hash, Path: path})
+	ctx := context.Background()
+	return s.writeTx(ctx, func(tx *sql.Conn) error {
+		if err := gq(tx).SetDocumentHash(ctx, gen.SetDocumentHashParams{ContentHash: hash, Path: path}); err != nil {
+			return err
+		}
+		return reconcileRetainedReadingsTx(ctx, tx, path, hash)
+	})
 }
 
 // HasAllZeroLineSpans reports whether a document's own fragments (identity and
