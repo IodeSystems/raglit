@@ -228,7 +228,7 @@ export function DocumentList() {
       ([, n]) => n > 0,
     );
     return { types, tags, covs };
-  }, [matched]);
+  }, [matched, rows]);
 
   const shown = useMemo(() => {
     if (!matched) return null;
