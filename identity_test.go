@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iodesystems/agentkit/llm"
 	"github.com/iodesystems/raglit/attest"
@@ -869,5 +870,75 @@ func TestIdentityRegenerationReplacesQuestionFragments(t *testing.T) {
 	rows := questionFragmentRows(t, s)
 	if len(rows) != 1 || !strings.Contains(rows[0].Text, "When is rent due under the lease?") {
 		t.Fatalf("regeneration: question fragments = %+v, want only the lease question built from the current fragment", rows)
+	}
+}
+
+func TestRecordIdentity_CorrectionAppendsCorrectedEntryKeyedOnOldUnitID(t *testing.T) {
+	s := storeWithDoc(t)
+	ctx := context.Background()
+	const path = "/corpus/0428_001.pdf"
+	const hash = "sha256:transcript-v1"
+
+	machine := machineIdentity()
+	machine.TextHash = hash
+	if err := s.SetDocumentIdentity(ctx, path, machine); err != nil {
+		t.Fatal(err)
+	}
+	oldUnit := CaptionUnitID(machine.Name, hash)
+
+	const corrected = "The purchase and sale agreement, corrected by hand"
+	if _, err := s.RecordIdentity(ctx, path, DocIdentity{Name: corrected}, "carl"); err != nil {
+		t.Fatal(err)
+	}
+	// Display still shows the person's caption.
+	got, err := s.DocumentIdentity(path)
+	if err != nil || got.Name != corrected {
+		t.Fatalf("identity = %+v, %v; want name %q", got, err, corrected)
+	}
+	rows, err := s.Attestations(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("attestations = %+v, want exactly one corrected entry", rows)
+	}
+	r := rows[0]
+	if r.Doc != path || r.Seq != 1 || r.Unit != oldUnit || r.Kind != "corrected" ||
+		r.Text != corrected || r.RuledBy != "carl" || r.Auth != "" {
+		t.Errorf("entry = %+v, want doc=%q seq=1 unit=%q kind=corrected text=%q ruled_by=carl auth empty", r, path, oldUnit, corrected)
+	}
+	if _, err := time.Parse(time.RFC3339, r.RuledAt); err != nil {
+		t.Errorf("ruled_at = %q, want RFC3339: %v", r.RuledAt, err)
+	}
+
+	// Same-name re-record: nothing changes to record.
+	if _, err := s.RecordIdentity(ctx, path, DocIdentity{Name: corrected, Summary: "A new summary."}, "carl"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.Attestations(path); err != nil || len(rows) != 1 {
+		t.Fatalf("same-name re-record: attestations = %+v, %v; want still one entry", rows, err)
+	}
+
+	// A second correction appends after the first, keyed on the caption
+	// it replaces — the person's first correction, not the machine's.
+	const again = "Second correction, a second time"
+	if _, err := s.RecordIdentity(ctx, path, DocIdentity{Name: again}, "carl"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = s.Attestations(path)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("second correction: attestations = %+v, %v; want two entries", rows, err)
+	}
+	if rows[1].Seq != 2 || rows[1].Unit != CaptionUnitID(corrected, hash) || rows[1].Text != again {
+		t.Errorf("second entry = %+v, want seq=2 unit keyed on %q text=%q", rows[1], corrected, again)
+	}
+
+	// A first caption has nothing to correct.
+	fresh := storeWithDoc(t)
+	if _, err := fresh.RecordIdentity(ctx, path, DocIdentity{Name: "First caption"}, "carl"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := fresh.Attestations(path); err != nil || len(rows) != 0 {
+		t.Fatalf("first caption: attestations = %+v, %v; want none", rows, err)
 	}
 }

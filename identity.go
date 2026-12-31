@@ -11,6 +11,7 @@ import (
 
 	"github.com/iodesystems/agentkit/agent"
 	"github.com/iodesystems/agentkit/llm"
+	"github.com/iodesystems/raglit/attest"
 )
 
 // Document identity — what a document IS, as opposed to what its file is called.
@@ -1165,6 +1166,23 @@ func (s *Store) TagContext() string {
 // A person's identity (Source 'person') is what a re-run must not touch; that
 // rule lives in the CALLER, because this is also how a correction is written.
 func (s *Store) SetDocumentIdentity(ctx context.Context, path string, d DocIdentity) error {
+	return s.setDocumentIdentity(ctx, path, d, nil)
+}
+
+// captionCorrection is the attestations-log entry a person's caption
+// correction owes: a `corrected` ruling against the unit id of the caption
+// it replaces, carrying the new caption as its text. Appended in the same
+// transaction as the identity write, so the caption and its history can
+// never disagree.
+type captionCorrection struct {
+	doc     string // documents.path, the attestations doc key
+	unit    string // CaptionUnitID of the caption being replaced
+	text    string // the new caption
+	by      string // the person, as recorded
+	ruledAt string // RFC3339
+}
+
+func (s *Store) setDocumentIdentity(ctx context.Context, path string, d DocIdentity, correction *captionCorrection) error {
 	// The lookup is OUTSIDE the transaction on purpose. A transaction that reads
 	// and then writes takes a read snapshot first, and upgrading it fails with
 	// SQLITE_BUSY the instant another writer has committed — a failure
@@ -1189,10 +1207,34 @@ func (s *Store) SetDocumentIdentity(ctx context.Context, path string, d DocIdent
 	if err := writeIdentity(ctx, tx, docID, d); err != nil {
 		return err
 	}
+	if correction != nil {
+		if err := appendCaptionCorrection(ctx, tx, *correction); err != nil {
+			return err
+		}
+	}
 	if _, err := setContentIDs(ctx, tx, docID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// appendCaptionCorrection appends one `corrected` entry to the attestations
+// log, after the last entry for the doc. Direct INSERT, not PutAttestations:
+// that replaces the whole log (delete-then-reinsert), which would erase
+// rulings this correction does not concern.
+func appendCaptionCorrection(ctx context.Context, tx *sql.Tx, c captionCorrection) error {
+	var next sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(seq) FROM attestations WHERE doc = ?`, c.doc).Scan(&next); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO attestations
+			(doc, seq, unit, kind, blanket, text, label, note, statement, payload, ruled_by, auth, ruled_at)
+		 VALUES (?,?,?,?,0,?,?,?,?,?,?,?,?)`,
+		c.doc, int(next.Int64)+1, c.unit, string(attest.Corrected), c.text, "", "", "", "", c.by, "", c.ruledAt); err != nil {
+		return fmt.Errorf("raglit: record caption correction: %w", err)
+	}
+	return nil
 }
 
 // writeIdentity is the identity half of a commit: the columns, then the one
@@ -1517,7 +1559,23 @@ func (s *Store) RecordIdentity(ctx context.Context, path string, d DocIdentity, 
 		}
 		out.Kind = kind
 	}
-	if err := s.SetDocumentIdentity(ctx, path, out); err != nil {
+	// A correction, not an overwrite: when a previous caption exists and
+	// its name differs, the log keeps a `corrected` entry keyed on the
+	// OLD caption's unit id, so a packet that cited the old caption
+	// resolves against the version it cited and the old verdicts orphan
+	// instead of attaching to the new words. A first caption has nothing
+	// to correct and a same-name re-record changes nothing to record.
+	var correction *captionCorrection
+	if cur.Name != "" && cur.Name != out.Name {
+		correction = &captionCorrection{
+			doc:     path,
+			unit:    CaptionUnitID(cur.Name, cur.TextHash),
+			text:    out.Name,
+			by:      strings.TrimSpace(by),
+			ruledAt: time.Now().UTC().Format(time.RFC3339),
+		}
+	}
+	if err := s.setDocumentIdentity(ctx, path, out, correction); err != nil {
 		return DocIdentity{}, err
 	}
 	return out, nil
