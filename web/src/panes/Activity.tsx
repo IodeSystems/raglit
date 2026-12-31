@@ -8,7 +8,7 @@ import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
-import { listActivity, postJSON, type ActivityItem } from "../api";
+import { bulkDeleteJobs, bulkRetryJobs, listActivity, postJSON, type ActivityItem } from "../api";
 import { Details, ErrorText } from "../ui/Details";
 import { fileName, humanizeError } from "../ui/display";
 import { askLabel, docParam, docRel, retryJob, stateLabel, useIndexRoot } from "./opsText";
@@ -24,7 +24,10 @@ import "./ops.css";
 //
 // Each row retries and cancels IN PLACE: the kind decides which endpoints the
 // row's job lives on (ingest → /api/jobs/*, identity → /api/identify/queue and
-// /api/identity-jobs/cancel).
+// /api/identity-jobs/cancel). Above the feed, two bulk controls act on the
+// ingest queue as a whole — Retry failed re-queues every failed job, Clear
+// done drops every done row (indexed content is untouched) — shown only
+// when the feed holds rows in that state.
 export function Activity() {
   const { index } = useParams({ from: "/i/$index" });
   const { root, ready } = useIndexRoot(index);
@@ -32,6 +35,8 @@ export function Activity() {
   const [kind, setKind] = useState("");
   const [state, setState] = useState("");
   const [err, setErr] = useState("");
+  const [bulkErr, setBulkErr] = useState("");
+  const [bulkBusy, setBulkBusy] = useState<"retry" | "clear" | "">("");
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
 
@@ -58,6 +63,25 @@ export function Activity() {
 
   const refresh = () => setTick((n) => n + 1);
 
+  // Bulk endpoints act on ingest jobs only, so only ingest rows in the
+  // loaded feed count toward showing a control.
+  const failedIngest = items.filter((it) => it.kind === "ingest" && it.state === "error").length;
+  const doneIngest = items.filter((it) => it.kind === "ingest" && it.state === "done").length;
+
+  const bulk = (which: "retry" | "clear") => async () => {
+    setBulkBusy(which);
+    setBulkErr("");
+    try {
+      if (which === "retry") await bulkRetryJobs(index);
+      else await bulkDeleteJobs(index);
+      refresh();
+    } catch (e: unknown) {
+      setBulkErr(humanizeError(String(e)).summary);
+    } finally {
+      setBulkBusy("");
+    }
+  };
+
   if (loading || !ready) return <LinearProgress />;
 
   return (
@@ -80,6 +104,22 @@ export function Activity() {
 
       <KindChips kind={kind} onPick={setKind} />
       <StateTabs state={state} onPick={setState} />
+
+      {(failedIngest > 0 || doneIngest > 0) && (
+        <Stack direction="row" spacing={0.75} useFlexGap sx={{ mb: 1.5 }}>
+          {failedIngest > 0 && (
+            <button className="act" disabled={bulkBusy !== ""} onClick={() => void bulk("retry")()}>
+              {bulkBusy === "retry" ? "Retrying…" : "Retry failed"}
+            </button>
+          )}
+          {doneIngest > 0 && (
+            <button className="act" disabled={bulkBusy !== ""} onClick={() => void bulk("clear")()}>
+              {bulkBusy === "clear" ? "Clearing…" : "Clear done"}
+            </button>
+          )}
+        </Stack>
+      )}
+      {bulkErr && <ErrorText raw={bulkErr} />}
 
       {items.length === 0 ? (
         <Paper variant="outlined" sx={{ p: 2 }}>

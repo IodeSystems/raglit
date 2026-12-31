@@ -416,6 +416,16 @@ export const getStatus = (index: string) => getJSON<StatusSnapshot>("/status", {
 export const listJobs = (index: string, limit = 200) =>
   getJSON<{ jobs: Job[] }>("/api/jobs", { index, limit });
 
+// Bulk job controls: act on a whole state, not one id. Both answer
+// { ok, count } with how many rows moved; a count of 0 is a success —
+// nothing was in that state. Ingest jobs only: identity rows keep their
+// per-row retry/cancel, which live on /api/identify/queue.
+export const bulkRetryJobs = (index: string) =>
+  postJSON<{ ok: boolean; count: number }>("/api/jobs/bulk-retry", { index });
+
+export const bulkDeleteJobs = (index: string) =>
+  postJSON<{ ok: boolean; count: number }>("/api/jobs/bulk-delete", { index });
+
 // One row of the merged activity feed: an ingest_jobs row or an identity_jobs
 // row, newest first by enqueued_at. Kind names the queue (and, for identity,
 // the mode): ingest | caption | tags | extract.
