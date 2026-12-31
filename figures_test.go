@@ -215,3 +215,42 @@ func TestSearchFiguresByImagePath_UnalignedReadsImageSpace(t *testing.T) {
 		}
 	})
 }
+
+// TestSearchFiguresByImage_OverlayReadsParentImageSpace: the in-memory image
+// query (no file) reads a parent layer's space='image' vectors through the
+// branch overlay, with the unaligned space restriction propagated — a
+// parent-layer text or image-aligned decoy with the identical vector must
+// not appear. Empty data is the absence case: no hit, no embedder call.
+func TestSearchFiguresByImage_OverlayReadsParentImageSpace(t *testing.T) {
+	parent := openMem(t)
+	if _, err := parent.db.Exec(`INSERT INTO documents(path,title,added_at) VALUES('d.pdf','D',1)`); err != nil {
+		t.Fatal(err)
+	}
+	match := []float32{1, 0, 0} // stubImageEmbedder's vector
+	insertFigureVec(t, parent, 1, spaceImage, match)
+	insertFigureVec(t, parent, 2, spaceText, match)         // decoy: text-query space
+	insertFigureVec(t, parent, 3, spaceImageAligned, match) // decoy: aligned space
+
+	child := openMem(t)
+	child.parent = parent
+	ie := &stubImageEmbedder{aligned: false}
+	child.SetImageEmbedder(ie)
+
+	figs, err := child.SearchFiguresByImage(context.Background(), "image/png", []byte("PNGDATA"), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ie.called != 1 {
+		t.Fatalf("image embedder called %d times, want 1", ie.called)
+	}
+	if len(figs) != 1 || figs[0].Page != 1 || figs[0].Score != 1 || figs[0].Path != "d.pdf" {
+		t.Fatalf("want only the parent's image-space figure (page 1, score 1), got %+v", figs)
+	}
+
+	if figs, err := child.SearchFiguresByImage(context.Background(), "image/png", nil, 10); err != nil || figs != nil {
+		t.Fatalf("empty data = %v, %v; want nil, nil", figs, err)
+	}
+	if ie.called != 1 {
+		t.Fatalf("empty data called the embedder: %d calls, want still 1", ie.called)
+	}
+}
