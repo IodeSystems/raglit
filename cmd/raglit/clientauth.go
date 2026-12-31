@@ -18,8 +18,13 @@ import (
 var daemonHosts sync.Map // host → true
 
 // trustDaemon marks base's host as the daemon, so requests to it carry the token.
+// Only http/https bases are real daemon hosts. The daemon's own /mcp loop
+// uses raglit-loop://<handle> bases, one fresh random handle per request;
+// storing those would grow daemonHosts without bound for a scheme the
+// transport never carries a token over — mcpLoop injects the token
+// in-process, before the client transport is reached.
 func trustDaemon(base string) {
-	if u, err := url.Parse(base); err == nil && u.Host != "" {
+	if u, err := url.Parse(base); err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") {
 		daemonHosts.Store(u.Host, true)
 	}
 }
