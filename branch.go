@@ -306,7 +306,11 @@ func (s *Store) DocTextOpts(exactPath string, from, to, maxChars int, opts DocCo
 // the path tombstoned so the parent's version stops showing through the overlay.
 //
 // page_readings keys on the path with no foreign key, so the cascade from
-// documents does not reach it; it is deleted here, in the same transaction.
+// documents does not reach it; it is handled here, in the same transaction.
+// Machine readings (source = 'machine') are dropped: they are regenerable on
+// re-ingest. Person-made readings (source != 'machine') are retained, stamped
+// with the document's content_hash at removal time so a later re-ingest can
+// tell whether they still apply to the same content.
 // The whole removal is one transaction that takes the write lock first.
 func (s *Store) DeleteDocument(path string) error {
 	ctx := context.Background()
@@ -321,10 +325,22 @@ func (s *Store) DeleteDocument(path string) error {
 	// tombstone hides a parent's version. The tombstone is harmless on a
 	// non-branch store.
 	return s.writeTx(ctx, func(tx *sql.Conn) error {
+		// Capture the hash before the document row goes: retained
+		// person-made readings are stamped with the hash at removal time.
+		var hash sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT content_hash FROM documents WHERE path = ?`, path).Scan(&hash); err != nil && err != sql.ErrNoRows {
+			return err
+		}
 		if err := gq(tx).DeleteDocumentByPath(ctx, path); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM page_readings WHERE doc = ?`, path); err != nil {
+		if hash.Valid {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE page_readings SET content_hash = ? WHERE doc = ? AND source != 'machine'`, hash.String, path); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM page_readings WHERE doc = ? AND source = 'machine'`, path); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM pending_tags WHERE path = ?`, path); err != nil {

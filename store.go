@@ -544,6 +544,10 @@ func migrate(db *sql.DB) error {
 		// that predates it has readings whose strategy is unknown, which is
 		// the truth about them.
 		{"page_readings", "strategy", "TEXT NOT NULL DEFAULT ''"},
+		// The content_hash stamped on a person-made reading retained by
+		// DeleteDocument (branch.go). An index that predates it has no
+		// retained readings, which is what '' says.
+		{"page_readings", "content_hash", "TEXT NOT NULL DEFAULT ''"},
 		{"ocr_pages", "model", "TEXT NOT NULL DEFAULT ''"},
 		{"ocr_pages", "dpi", "INTEGER NOT NULL DEFAULT 0"},
 		// A reading holds its own content, so nothing has to be written beside a

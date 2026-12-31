@@ -267,6 +267,11 @@ CREATE TABLE IF NOT EXISTS page_readings (
   -- strategy is named, and for readings recorded before this column existed.
   strategy   TEXT NOT NULL DEFAULT '',
   note       TEXT NOT NULL DEFAULT '',     -- how it was established
+  -- The document's content_hash at removal time, stamped on person-made
+  -- readings retained by DeleteDocument. Empty for a reading that has never
+  -- been retained; the re-ingest path compares a new content_hash against
+  -- this stamp to decide whether a retained reading still applies.
+  content_hash TEXT NOT NULL DEFAULT '',
   read_by    TEXT NOT NULL DEFAULT '',
   read_at    TEXT NOT NULL DEFAULT '',
   active     INTEGER NOT NULL DEFAULT 0,   -- exactly one per (doc,page)
