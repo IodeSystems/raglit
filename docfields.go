@@ -359,6 +359,161 @@ func (id *Identifier) ExtractFields(ctx context.Context, text string, t DocType,
 	return out, nil
 }
 
+// validateArrayItems checks every member of every top-level array property
+// against that property's `items` schema. The agentkit validator that runs
+// first checks a top-level array only to be an array; it never descends into
+// its members, so an array of objects whose members are strings, or objects
+// missing a required key, passes. This is the one level deeper, and only
+// that: the top level itself, and non-array values, stay the validator's job.
+//
+// Top-level properties are walked in sorted order and only the first failure
+// is returned, phrased as an instruction naming the field path and member
+// index (e.g. "observations[1].text: expected string, got number"), so a
+// fix loop corrects one bad member without re-emitting a correct list.
+// Recursion is schema-guided and bounded by the schema's depth, never the
+// data's: an absent field, an empty array, an `items` with no usable type,
+// or an array property with no `items` is not a violation.
+func validateArrayItems(schema, extracted json.RawMessage) error {
+	var top struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if json.Unmarshal(schema, &top) != nil || len(top.Properties) == 0 {
+		return nil
+	}
+	var values map[string]any
+	if json.Unmarshal(extracted, &values) != nil {
+		return nil
+	}
+	names := make([]string, 0, len(top.Properties))
+	for name := range top.Properties {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		var prop schemaShape
+		if json.Unmarshal(top.Properties[name], &prop) != nil || prop.Type != "array" || len(prop.Items) == 0 {
+			continue
+		}
+		members, ok := values[name].([]any)
+		if !ok {
+			continue
+		}
+		for i, member := range members {
+			if err := checkAgainstSchema(prop.Items, member, fmt.Sprintf("%s[%d]", name, i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// schemaShape is the subset of a JSON Schema this check reads. Type is a
+// plain string, so a schema whose type is a union (["string", "null"]) fails
+// to unmarshal and is treated as having no usable type, like a missing one.
+type schemaShape struct {
+	Type       string                     `json:"type"`
+	Properties map[string]json.RawMessage `json:"properties"`
+	Required   []string                   `json:"required"`
+	Items      json.RawMessage            `json:"items"`
+}
+
+// checkAgainstSchema checks one decoded JSON value against one schema node:
+// its JSON kind first, then — for objects — required keys present and
+// present keys of the right kind, recursing into nested arrays and nested
+// objects. A node with no usable type skips its whole subtree.
+func checkAgainstSchema(schema json.RawMessage, value any, path string) error {
+	var s schemaShape
+	if json.Unmarshal(schema, &s) != nil {
+		return nil
+	}
+	switch s.Type {
+	case "string", "number", "integer", "boolean", "object", "array", "null":
+	default:
+		return nil
+	}
+	if !kindMatches(s.Type, value) {
+		return fmt.Errorf("%s: expected %s, got %s", path, s.Type, jsonKind(value))
+	}
+	switch s.Type {
+	case "object":
+		obj := value.(map[string]any)
+		for _, key := range s.Required {
+			if _, present := obj[key]; !present {
+				return fmt.Errorf("%s.%s: missing required key", path, key)
+			}
+		}
+		names := make([]string, 0, len(s.Properties))
+		for name := range s.Properties {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if sub, present := obj[name]; present {
+				if err := checkAgainstSchema(s.Properties[name], sub, path+"."+name); err != nil {
+					return err
+				}
+			}
+		}
+	case "array":
+		if len(s.Items) == 0 {
+			return nil
+		}
+		for i, member := range value.([]any) {
+			if err := checkAgainstSchema(s.Items, member, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	case "integer":
+		// kindMatches accepted any number; an integer is a whole one.
+		if f := value.(float64); f != float64(int64(f)) {
+			return fmt.Errorf("%s: expected integer, got number", path)
+		}
+	}
+	return nil
+}
+
+func kindMatches(declared string, value any) bool {
+	switch declared {
+	case "string":
+		_, ok := value.(string)
+		return ok
+	case "number", "integer":
+		_, ok := value.(float64)
+		return ok
+	case "boolean":
+		_, ok := value.(bool)
+		return ok
+	case "object":
+		_, ok := value.(map[string]any)
+		return ok
+	case "array":
+		_, ok := value.([]any)
+		return ok
+	case "null":
+		return value == nil
+	}
+	return false
+}
+
+func jsonKind(value any) string {
+	switch value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return "string"
+	case float64:
+		return "number"
+	case bool:
+		return "boolean"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	default:
+		return fmt.Sprintf("%T", value)
+	}
+}
+
 // schemaShapeHint is the shape quoted back at the model on a retry: its own
 // field names with elided values, which is shorter than the schema and says the
 // same thing about what was wanted.

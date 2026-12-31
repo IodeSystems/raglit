@@ -663,3 +663,64 @@ func TestCommitDoc_ReArmsTheCaptionEvenAfterAnExtraction(t *testing.T) {
 		t.Errorf("the extraction did not follow it:\n%s", c.prompts[3])
 	}
 }
+
+const arrayItemsSchema = `{"type":"object","properties":{` +
+	`"counts":{"type":"array","items":{"type":"integer"}},` +
+	`"mystery":{"type":"array","items":{}},` +
+	`"names":{"type":"array","items":{"type":"string"}},` +
+	`"observations":{"type":"array","items":{"type":"object","required":["text","score"],` +
+	`"properties":{` +
+	`"text":{"type":"string"},` +
+	`"score":{"type":"number"},` +
+	`"tags":{"type":"array","items":{"type":"string"}},` +
+	`"detail":{"type":"object","required":["code"],"properties":{` +
+	`"code":{"type":"string"},"level":{"type":"integer"},` +
+	`"history":{"type":"array","items":{"type":"object","required":["when"],"properties":{"when":{"type":"string"}}}}` +
+	`}}}}},` +
+	`"plain":{"type":"string"},` +
+	`"unshaped":{"type":"array"}}}`
+
+func TestValidateArrayItems(t *testing.T) {
+	cases := []struct {
+		name      string
+		extracted string
+		wantErr   string // "" means valid
+	}{
+		{"valid members at every level", `{"counts":[1,2],"names":["a"],` +
+			`"observations":[{"text":"x","score":1.5,"tags":["t"],"detail":{"code":"C","level":2,"history":[{"when":"Mon"}]}}],` +
+			`"unshaped":[1,{"any":"thing"}],"mystery":[1,"x",{}]}`, ""},
+		{"absent array fields", `{"plain":"p"}`, ""},
+		{"empty arrays", `{"counts":[],"names":[],"observations":[]}`, ""},
+		{"array property with no items is skipped", `{"unshaped":[1,"x",{"y":2}]}`, ""},
+		{"items with no usable type is skipped", `{"mystery":[1,"x",{"y":2},null]}`, ""},
+		{"non-array value is the top-level validator's job", `{"names":"not an array"}`, ""},
+		{"primitive item of the wrong kind", `{"names":["a",42]}`, "names[1]: expected string, got number"},
+		{"object item that is not an object", `{"observations":["x"]}`, "observations[0]: expected object, got string"},
+		{"missing required key in an object item", `{"observations":[{"text":"x","score":1},{"score":1}]}`, "observations[1].text: missing required key"},
+		{"present key of the wrong kind", `{"observations":[{"text":123,"score":1}]}`, "observations[0].text: expected string, got number"},
+		{"nested array member of the wrong kind", `{"observations":[{"text":"x","score":1,"tags":["ok",2]}]}`, "observations[0].tags[1]: expected string, got number"},
+		{"nested object key of the wrong kind", `{"observations":[{"text":"x","score":1,"detail":{"code":9}}]}`, "observations[0].detail.code: expected string, got number"},
+		{"nested object missing its required key", `{"observations":[{"text":"x","score":1,"detail":{"level":1}}]}`, "observations[0].detail.code: missing required key"},
+		{"array inside a nested object", `{"observations":[{"text":"x","score":1,"detail":{"code":"C","history":[{"when":3}]}}]}`, "observations[0].detail.history[0].when: expected string, got number"},
+		{"non-integral value for an integer item", `{"counts":[1,2.5]}`, "counts[1]: expected integer, got number"},
+		{"first failure follows sorted property order", `{"names":[42],"counts":["x"]}`, "counts[0]: expected integer, got string"},
+		{"first bad member wins", `{"names":[1,"ok",2]}`, "names[0]: expected string, got number"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateArrayItems(json.RawMessage(arrayItemsSchema), json.RawMessage(tc.extracted))
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validateArrayItems = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("validateArrayItems = nil, want %q", tc.wantErr)
+			}
+			if err.Error() != tc.wantErr {
+				t.Errorf("validateArrayItems = %q, want %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
