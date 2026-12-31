@@ -24,6 +24,12 @@ func TestDeleteDocument_RetainsPersonMadeReadingsDropsMachine(t *testing.T) {
 	add(PageReading{Doc: path, Page: 1, Text: "machine read", Source: "machine", Engine: "vision"})
 	add(PageReading{Doc: path, Page: 1, Text: "person corrected one", Source: "corrected", By: "carl", Note: "read at 200%"})
 	add(PageReading{Doc: path, Page: 2, Text: "machine only", Source: "machine"})
+	// A person-made source that is neither 'corrected' nor 'machine': the
+	// spec defines person-made as source != 'machine', so retention must
+	// not be narrowed to 'corrected'. Page 3 pairs it with a machine
+	// reading on the same page.
+	add(PageReading{Doc: path, Page: 3, Text: "machine read three", Source: "machine"})
+	add(PageReading{Doc: path, Page: 3, Text: "person made three", Source: "person", By: "carl"})
 	add(PageReading{Doc: keep, Page: 1, Text: "keep machine", Source: "machine"})
 
 	must(t, s.DeleteDocument(path))
@@ -50,11 +56,48 @@ func TestDeleteDocument_RetainsPersonMadeReadingsDropsMachine(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("page 2 readings = %+v, want none (machine readings are dropped)", got)
 	}
+	// Page 3: the non-'corrected' person-made reading survives while the
+	// machine reading on the same page is dropped.
+	got, err = s.PageReadings(ctx, path, 3)
+	must(t, err)
+	if len(got) != 1 || got[0].Text != "person made three" || got[0].Source != "person" || got[0].By != "carl" {
+		t.Fatalf("page 3 readings = %+v, want only the 'person' reading", got)
+	}
 	// The retained row is stamped with the hash at removal time.
 	var stamped string
 	must(t, s.db.QueryRow(`SELECT content_hash FROM page_readings WHERE doc = ? AND page = 1`, path).Scan(&stamped))
 	if stamped != "hash-v1" {
 		t.Fatalf("retained content_hash = %q, want %q", stamped, "hash-v1")
+	}
+	must(t, s.db.QueryRow(`SELECT content_hash FROM page_readings WHERE doc = ? AND page = 3`, path).Scan(&stamped))
+	if stamped != "hash-v1" {
+		t.Fatalf("page 3 retained content_hash = %q, want %q", stamped, "hash-v1")
+	}
+
+	// Second delete: the document row is already gone, so there is no hash
+	// to stamp from. The retained readings and their first-removal stamps
+	// must be left exactly as the first delete left them.
+	must(t, s.DeleteDocument(path))
+	got, err = s.PageReadings(ctx, path, 1)
+	must(t, err)
+	if len(got) != 1 || got[0].Text != "person corrected one" {
+		t.Fatalf("second delete changed page 1 readings: %+v", got)
+	}
+	must(t, s.db.QueryRow(`SELECT content_hash FROM page_readings WHERE doc = ? AND page = 1`, path).Scan(&stamped))
+	if stamped != "hash-v1" {
+		t.Fatalf("second delete changed page 1 stamp: %q, want %q", stamped, "hash-v1")
+	}
+	got, err = s.PageReadings(ctx, path, 3)
+	must(t, err)
+	if len(got) != 1 || got[0].Text != "person made three" || got[0].Source != "person" {
+		t.Fatalf("second delete changed page 3 readings: %+v", got)
+	}
+	must(t, s.db.QueryRow(`SELECT content_hash FROM page_readings WHERE doc = ? AND page = 3`, path).Scan(&stamped))
+	if stamped != "hash-v1" {
+		t.Fatalf("second delete changed page 3 stamp: %q, want %q", stamped, "hash-v1")
+	}
+	if got, _ = s.PageReadings(ctx, path, 2); len(got) != 0 {
+		t.Fatalf("second delete resurrected page 2 readings: %+v", got)
 	}
 	// An untouched document keeps even its machine readings.
 	got, err = s.PageReadings(ctx, keep, 1)
