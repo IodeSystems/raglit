@@ -190,3 +190,205 @@ func TestActivity_StateFilterComposesWithKind(t *testing.T) {
 		t.Fatalf("done+caption: got %d; want 0", len(doneCaption))
 	}
 }
+
+func TestBulkRetryFailedRequeuesEveryFailedJob(t *testing.T) {
+	s := testStore(t)
+	failed := make([]int64, 0, 2)
+	for _, url := range []string{"file:///bad1.pdf", "file:///bad2.pdf"} {
+		id, err := s.Enqueue(url, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.failJob(id, "boom", TokenSummary{}); err != nil {
+			t.Fatal(err)
+		}
+		failed = append(failed, id)
+	}
+	pending, err := s.Enqueue("file:///later.txt", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := s.Enqueue("file:///good.txt", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.completeJob(done, 3, "offline", TokenSummary{}); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := s.RetryFailedJobs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("RetryFailedJobs requeued %d, want 2", n)
+	}
+
+	jobs, err := s.Jobs("all", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[int64]JobInfo{}
+	for _, j := range jobs {
+		byID[j.ID] = j
+	}
+	for _, id := range failed {
+		j, ok := byID[id]
+		if !ok || j.State != "pending" || j.Error != "" || j.Fragments != 0 {
+			t.Fatalf("failed job %d = %+v (present=%v), want pending with error/fragments cleared", id, j, ok)
+		}
+	}
+	// Only failed jobs move: the pending and done jobs are untouched.
+	if byID[pending].State != "pending" {
+		t.Fatalf("pending job state = %q, want pending", byID[pending].State)
+	}
+	if byID[done].State != "done" || byID[done].Fragments != 3 {
+		t.Fatalf("done job = %+v, want done with 3 fragments (retry-failed must not re-run done)", byID[done])
+	}
+
+	// The feed shows their new state.
+	errFeed, err := s.Activity("ingest", "error", 100)
+	if err != nil || len(errFeed) != 0 {
+		t.Fatalf("error feed = %v, %v; want empty", errFeed, err)
+	}
+	pendFeed, err := s.Activity("ingest", "pending", 100)
+	if err != nil || len(pendFeed) != 3 {
+		t.Fatalf("pending feed = %v, %v; want 3 (2 retried + 1 already pending)", pendFeed, err)
+	}
+}
+
+func TestBulkDeleteDoneClearsRowsWithoutTouchingContent(t *testing.T) {
+	s := testStore(t)
+	// Indexed content for one of the done jobs' documents.
+	if err := s.Ingest(context.Background(), Document{
+		Path:      "file:///good.txt",
+		Title:     "Good",
+		Fragments: []Fragment{{Page: 0, Ord: 0, Text: "the done document stays searchable"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	doneIDs := []int64{}
+	for _, url := range []string{"file:///good.txt", "file:///also-good.txt"} {
+		id, err := s.Enqueue(url, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.completeJob(id, 1, "offline", TokenSummary{}); err != nil {
+			t.Fatal(err)
+		}
+		doneIDs = append(doneIDs, id)
+	}
+	// A stage row on a done job: it must not be orphaned by the bulk delete.
+	if _, err := s.db.Exec(`INSERT INTO job_stages(job_id, seq, name, engine, state, detail, at) VALUES(?, 1, 'fetch', '', 'done', '', 0)`, doneIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := s.Enqueue("file:///bad.pdf", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.failJob(failed, "boom", TokenSummary{}); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.Enqueue("file:///later.txt", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := s.DeleteDoneJobs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("DeleteDoneJobs removed %d, want 2", n)
+	}
+
+	jobs, err := s.Jobs("all", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 2 {
+		t.Fatalf("jobs left = %v, want only the errored and pending jobs", jobs)
+	}
+	for _, j := range jobs {
+		if j.ID == doneIDs[0] || j.ID == doneIDs[1] {
+			t.Fatalf("done job %d survived the bulk delete", j.ID)
+		}
+	}
+	if byID := map[int64]bool{jobs[0].ID: true, jobs[1].ID: true}; !byID[failed] || !byID[pending] {
+		t.Fatalf("non-done jobs disturbed: %v", jobs)
+	}
+	var stages int
+	if err := s.db.QueryRow(`SELECT count(*) FROM job_stages WHERE job_id IN (?, ?)`, doneIDs[0], doneIDs[1]).Scan(&stages); err != nil {
+		t.Fatal(err)
+	}
+	if stages != 0 {
+		t.Fatalf("%d stage row(s) orphaned by the bulk delete", stages)
+	}
+	// The feed has no done rows left.
+	doneFeed, err := s.Activity("ingest", "done", 100)
+	if err != nil || len(doneFeed) != 0 {
+		t.Fatalf("done feed = %v, %v; want empty", doneFeed, err)
+	}
+
+	// Indexed content is untouched: document and fragment survive.
+	docs, err := s.Documents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, d := range docs {
+		if d.Path == "file:///good.txt" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("document vanished with its done job row: %v", docs)
+	}
+	var frags int
+	if err := s.db.QueryRow(`SELECT count(*) FROM fragments f JOIN documents d ON d.id = f.doc_id WHERE d.path = 'file:///good.txt'`).Scan(&frags); err != nil {
+		t.Fatal(err)
+	}
+	if frags != 1 {
+		t.Fatalf("fragments for file:///good.txt = %d, want 1", frags)
+	}
+}
+
+func TestBulkControlsActOnlyOnTheirOwnState(t *testing.T) {
+	s := testStore(t)
+	pending, err := s.Enqueue("file:///pending.txt", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, err := s.Enqueue("file:///running.txt", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != pending {
+		t.Fatalf("ClaimNext = %+v, %v; want the pending job claimed", claimed, err)
+	}
+	// ClaimNext took the oldest; claim the second so both states are live.
+	claimed, err = s.ClaimNext()
+	if err != nil || claimed == nil || claimed.ID != running {
+		t.Fatalf("second ClaimNext = %+v, %v; want the running job", claimed, err)
+	}
+
+	n, err := s.RetryFailedJobs()
+	if err != nil || n != 0 {
+		t.Fatalf("RetryFailedJobs = %d, %v; want 0 (nothing failed)", n, err)
+	}
+	n, err = s.DeleteDoneJobs()
+	if err != nil || n != 0 {
+		t.Fatalf("DeleteDoneJobs = %d, %v; want 0 (nothing done)", n, err)
+	}
+
+	jobs, err := s.Jobs("all", 100)
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("jobs = %v, %v; want both live jobs untouched", jobs, err)
+	}
+	for _, j := range jobs {
+		if j.State != "running" {
+			t.Fatalf("job %d state = %q, want running", j.ID, j.State)
+		}
+	}
+}

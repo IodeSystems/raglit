@@ -267,6 +267,67 @@ func TestGatDaemon_JobControlPOST(t *testing.T) {
 	}
 }
 
+// TestGatDaemon_BulkRetryFailedPOST: POST /api/jobs/bulk-retry requeues
+// every failed job over the wire, and the activity feed then shows them
+// pending. A second call with nothing failed is a zero-count no-op.
+func TestGatDaemon_BulkRetryFailedPOST(t *testing.T) {
+	srv, reg := gatTestServer(t)
+	st, _ := reg.Get("default")
+	for _, url := range []string{"file:///bad1.md", "file:///bad2.md"} {
+		id, err := st.Enqueue(url, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.FailJob(id, "boom", raglit.TokenSummary{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := httpPostJSON(t, srv.URL+"/api/jobs/bulk-retry?index=default", `{}`)
+	if !strings.Contains(body, `"ok":true`) || !strings.Contains(body, `"count":2`) {
+		t.Fatalf("bulk-retry: %s", body)
+	}
+	feed := httpGet(t, srv.URL+"/api/activity?index=default&kind=ingest&state=pending")
+	for _, url := range []string{"file:///bad1.md", "file:///bad2.md", "file:///queued.md"} {
+		if !strings.Contains(feed, url) {
+			t.Fatalf("pending feed missing %s:\n%s", url, clip(feed, 400))
+		}
+	}
+	if got := httpGet(t, srv.URL+"/api/activity?index=default&kind=ingest&state=error"); !strings.Contains(got, `"items":[]`) {
+		t.Fatalf("error feed not empty after bulk-retry:\n%s", clip(got, 400))
+	}
+	if body := httpPostJSON(t, srv.URL+"/api/jobs/bulk-retry?index=default", `{}`); !strings.Contains(body, `"count":0`) {
+		t.Fatalf("second bulk-retry: %s", body)
+	}
+}
+
+// TestGatDaemon_BulkDeleteDonePOST: POST /api/jobs/bulk-delete with no done
+// jobs removes nothing (pending and errored jobs survive, indexed content
+// stays searchable). Done-row deletion itself is proven at store level in
+// TestBulkDeleteDoneClearsRowsWithoutTouchingContent, where a done job can
+// be seeded; the HTTP layer has no way to complete a job.
+func TestGatDaemon_BulkDeleteDonePOST(t *testing.T) {
+	srv, reg := gatTestServer(t)
+	st, _ := reg.Get("default")
+	id, err := st.Enqueue("file:///bad.md", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FailJob(id, "boom", raglit.TokenSummary{}); err != nil {
+		t.Fatal(err)
+	}
+	body := httpPostJSON(t, srv.URL+"/api/jobs/bulk-delete?index=default", `{}`)
+	if !strings.Contains(body, `"ok":true`) || !strings.Contains(body, `"count":0`) {
+		t.Fatalf("bulk-delete with no done jobs: %s", body)
+	}
+	jobs, err := st.Jobs("all", 10)
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("jobs after bulk-delete = %v, %v; want the pending and errored jobs", jobs, err)
+	}
+	if b := httpGet(t, srv.URL+"/search?index=default&q=refresh%20token"); !strings.Contains(b, "notes.md") {
+		t.Fatalf("indexed content disturbed by bulk-delete:\n%s", clip(b, 400))
+	}
+}
+
 // TestGatDaemon_CancelIdentityJobPOST exercises the /api/identity-jobs/cancel
 // endpoint end to end: a pending caption row is removed, a running row is
 // refused, and the row's document can be re-queued afterwards.

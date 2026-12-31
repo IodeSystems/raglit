@@ -551,6 +551,41 @@ func (s *Store) CancelJob(id int64) error {
 	return nil
 }
 
+// RetryFailedJobs requeues every errored job at once — the bulk form of
+// RetryJob, restricted to 'error': done jobs are not re-run by a control
+// named retry-failed, and pending/running jobs are already in flight. Error
+// cleared, timestamps and fragment count reset, as RetryJob does. Returns
+// how many jobs were requeued (0 when none were failed).
+func (s *Store) RetryFailedJobs() (int, error) {
+	res, err := s.db.Exec(
+		`UPDATE ingest_jobs SET state='pending', error='', started_at=0, finished_at=0, fragments=0
+		  WHERE state='error'`)
+	if err != nil {
+		return 0, fmt.Errorf("raglit: retry failed jobs: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// DeleteDoneJobs removes every done job row — the bulk form of ForgetJob,
+// restricted to 'done': errored jobs are evidence of a failure nobody has
+// retried or dismissed, and pending/running jobs are still work. Only
+// ingest_jobs (and their job_stages, whose cascade is not reliable — see
+// ForgetJob) are touched; documents and fragments are indexed content and
+// are left alone. Returns how many rows were removed (0 when none were done).
+func (s *Store) DeleteDoneJobs() (int, error) {
+	if _, err := s.db.Exec(
+		`DELETE FROM job_stages WHERE job_id IN (SELECT id FROM ingest_jobs WHERE state='done')`); err != nil {
+		return 0, fmt.Errorf("raglit: delete done jobs: %w", err)
+	}
+	res, err := s.db.Exec(`DELETE FROM ingest_jobs WHERE state='done'`)
+	if err != nil {
+		return 0, fmt.Errorf("raglit: delete done jobs: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // PendingItem is one queued (not-yet-done) job plus an ETA estimate.
 type PendingItem struct {
 	ID         int64   `json:"id"`

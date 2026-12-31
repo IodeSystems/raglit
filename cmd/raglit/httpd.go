@@ -382,6 +382,8 @@ func buildGatHandler(reg *raglit.Registry, lf *llmFlags, home raglit.Home, defLi
 	gat.Register(api, g, op("retryJob", http.MethodPost, "/api/jobs/retry", "Requeue an errored/done job."), jobAction(reg, (*raglit.Store).RetryJob))
 	gat.Register(api, g, op("cancelJob", http.MethodPost, "/api/jobs/cancel", "Cancel a pending job."), jobAction(reg, (*raglit.Store).CancelJob))
 	gat.Register(api, g, op("forgetJob", http.MethodPost, "/api/jobs/forget", "Delete a terminal job row: that attempt is not coming back."), jobAction(reg, (*raglit.Store).ForgetJob))
+	gat.Register(api, g, op("bulkRetryFailed", http.MethodPost, "/api/jobs/bulk-retry", "Requeue every failed job."), bulkJobAction(reg, (*raglit.Store).RetryFailedJobs))
+	gat.Register(api, g, op("bulkDeleteDone", http.MethodPost, "/api/jobs/bulk-delete", "Delete every done job row, leaving indexed content untouched."), bulkJobAction(reg, (*raglit.Store).DeleteDoneJobs))
 	gat.Register(api, g, op("listDocuments", http.MethodGet, "/api/documents", "List documents with fragment/page/engine counts."), documentsOp(reg))
 	gat.Register(api, g, op("getDocReview", http.MethodGet, "/api/doc", "Per-page OCR review for a document."), docReviewOp(reg))
 	gat.Register(api, g, op("reocr", http.MethodPost, "/api/reocr", "Re-run the OCR cascade on a saved page image."), reocrOp(reg, lf, home))
@@ -1350,6 +1352,37 @@ func jobAction(reg *raglit.Registry, action func(*raglit.Store, int64) error) fu
 		out := &okOut{}
 		out.Body.OK = true
 		out.Body.ID = in.Body.ID
+		return out, nil
+	}
+}
+
+// Bulk job controls act on a whole state, not one id: retry every failed
+// job, or delete every done row. The input carries only the index, so the
+// request body is an empty object; the answer reports how many rows moved.
+type bulkJobIn struct {
+	Index string `query:"index"`
+	Body  struct{}
+}
+type bulkJobOut struct {
+	Body struct {
+		OK    bool `json:"ok"`
+		Count int  `json:"count"`
+	}
+}
+
+func bulkJobAction(reg *raglit.Registry, action func(*raglit.Store) (int, error)) func(context.Context, *bulkJobIn) (*bulkJobOut, error) {
+	return func(ctx context.Context, in *bulkJobIn) (*bulkJobOut, error) {
+		st, err := writeIdx(ctx, reg, in.Index)
+		if err != nil {
+			return nil, err
+		}
+		n, err := action(st)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("bulk job action", err)
+		}
+		out := &bulkJobOut{}
+		out.Body.OK = true
+		out.Body.Count = n
 		return out, nil
 	}
 }
