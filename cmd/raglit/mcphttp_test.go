@@ -1315,3 +1315,97 @@ func TestMCP_CiteToolWriteAnnotation(t *testing.T) {
 		t.Error("cite tool readOnlyHint is true, want false")
 	}
 }
+
+// F42: fetch(id) from a search result returns the document read-only.
+func TestMCPFetchReturnsDocumentReadOnly(t *testing.T) {
+	d := newMCPDaemon(t)
+	// Quality log on for "other": a fetch that wrote (like get_document
+	// does) would append an event; fetch must leave the log byte-identical.
+	home := raglit.Home(t.TempDir())
+	if err := home.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, _ := raglit.LoadConfig(home)
+	cfg.Project = "other"
+	cfg.QualityLog.On = true
+	cfg.QualityLog.MaxBytes = 4096
+	if err := raglit.SaveConfig(home, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.watch.Add(string(home)); err != nil {
+		t.Fatal(err)
+	}
+	d.watch.quality = newQualityLogRegistry()
+	d.watch.quality.setHomeResolver(d.watch.ProjectHome)
+
+	c, err := mcpSession(t, d.srv.URL+"/mcp/other", d.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, isErr := mcpCall(t, c, "search", map[string]any{"query": "walrus"})
+	if isErr {
+		t.Fatalf("search: %s", out)
+	}
+	var s struct {
+		Results []struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &s); err != nil || len(s.Results) == 0 {
+		t.Fatalf("search results: err=%v out=%s", err, out)
+	}
+	namesBefore := append([]string(nil), d.reg.Names()...)
+	logBefore, _ := os.ReadFile(home.QualityLogPath())
+
+	fetched, isErr := mcpCall(t, c, "fetch", map[string]any{"id": s.Results[0].ID})
+	if isErr {
+		t.Fatalf("fetch: %s", fetched)
+	}
+	var f struct {
+		ID       string `json:"id"`
+		Title    string `json:"title"`
+		Text     string `json:"text"`
+		URL      string `json:"url"`
+		Metadata struct {
+			Index string `json:"index"`
+			DocID string `json:"doc_id"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal([]byte(fetched), &f); err != nil {
+		t.Fatalf("fetch output not JSON: %s", fetched)
+	}
+	if f.ID != s.Results[0].ID {
+		t.Errorf("fetch id = %q, want search id %q", f.ID, s.Results[0].ID)
+	}
+	if f.Title != s.Results[0].Title || f.Title == "" {
+		t.Errorf("fetch title = %q, want %q", f.Title, s.Results[0].Title)
+	}
+	if !strings.Contains(f.Text, "walrus other") {
+		t.Errorf("fetch text = %q, want the document text", f.Text)
+	}
+	if !strings.Contains(f.URL, "/v1/vector_stores/") || !strings.Contains(f.URL, "fetch") {
+		t.Errorf("fetch url = %q", f.URL)
+	}
+	if f.Metadata.Index != "secret" || f.Metadata.DocID != "file:///other__secret.md" {
+		t.Errorf("fetch metadata = %+v", f.Metadata)
+	}
+	// No write: quality log unchanged and no index created by the fetch.
+	logAfter, _ := os.ReadFile(home.QualityLogPath())
+	if string(logBefore) != string(logAfter) {
+		t.Errorf("fetch wrote to the quality log:\nbefore %q\nafter  %q", logBefore, logAfter)
+	}
+	if got := d.reg.Names(); strings.Join(got, ",") != strings.Join(namesBefore, ",") {
+		t.Errorf("fetch changed indexes: before %v after %v", namesBefore, got)
+	}
+	// Absence: an unknown id errors and creates nothing.
+	if _, isErr := mcpCall(t, c, "fetch", map[string]any{"id": "secret:no-such-doc.md"}); !isErr {
+		t.Error("fetch of unknown id was not an error")
+	}
+	if _, isErr := mcpCall(t, c, "fetch", map[string]any{"id": "ghost__nope:file:///x.md"}); !isErr {
+		t.Error("fetch of unknown index was not an error")
+	}
+	if got := d.reg.Names(); strings.Join(got, ",") != strings.Join(namesBefore, ",") {
+		t.Errorf("failed fetch changed indexes: before %v after %v", namesBefore, got)
+	}
+}

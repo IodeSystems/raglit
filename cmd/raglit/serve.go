@@ -74,6 +74,7 @@ func runServe(args []string) error {
 // (serveclient.go).
 type toolHandlers struct {
 	search        server.ToolHandlerFunc
+	fetch         server.ToolHandlerFunc
 	searchFigures server.ToolHandlerFunc
 	ingest        server.ToolHandlerFunc
 	status        server.ToolHandlerFunc
@@ -128,6 +129,19 @@ func addRaglitTools(s *server.MCPServer, h toolHandlers) {
 			mcp.WithNumber("limit", mcp.Description("max results (default 8)")),
 		),
 		h.search,
+	)
+	s.AddTool(
+		mcp.NewTool("fetch",
+			mcp.WithDescription(
+				"Fetch one document by the `id` a search `results` entry carries "+
+					"(<index>:<doc_id>), as JSON {id,title,text,url,metadata}. "+
+					"Read-only: it returns the document's indexed text and writes "+
+					"nothing. `url` fetches the same document again. Pass `index` "+
+					"only when `id` is a bare document path."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("hit id from search results (<index>:<doc_id>), or a document path when `index` is given")),
+			mcp.WithString("index", mcp.Description("index name; only when `id` is a bare document path")),
+		),
+		h.fetch,
 	)
 	s.AddTool(
 		mcp.NewTool("search_figures",

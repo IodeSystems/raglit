@@ -372,6 +372,7 @@ func buildGatHandler(reg *raglit.Registry, lf *llmFlags, home raglit.Home, defLi
 	gat.Register(api, g, op("modelChannels", http.MethodGet, "/api/channels", "Per-model admission channels: the learned width, what is in flight, and how much backpressure taught it."), modelChannelsOp(lf))
 	gat.Register(api, g, op("search", http.MethodGet, "/search", "Search index(es); RRF-merged, best first."), searchOp(reg, watch, defLimit))
 	gat.Register(api, g, op("vectorStoreSearch", http.MethodPost, "/v1/vector_stores/{index}/search", "Search one vector store; read-only, results keyed by index."), vectorStoreSearchOp(reg, defLimit))
+	gat.Register(api, g, op("vectorStoreFetch", http.MethodGet, "/v1/vector_stores/{index}/fetch", "Fetch one document from a vector store by id; read-only."), vectorStoreFetchOp(reg))
 	gat.Register(api, g, op("searchFigures", http.MethodGet, "/search-figures", "Semantic search over figures (MCP search_figures)."), searchFiguresOp(reg, defLimit))
 	gat.Register(api, g, op("ingest", http.MethodPost, "/ingest", "Queue targets for lazy ingestion."), ingestOp(reg, fp))
 	gat.Register(api, g, op("syncProject", http.MethodPost, "/api/sync", "Bring a project's configured indexes in step with their roots: queue new and changed files, remove documents whose files are gone."), syncOp(reg))
@@ -1153,6 +1154,78 @@ func vectorStoreSearchOp(reg *raglit.Registry, defLimit int) func(context.Contex
 		out.Body.Index = in.Index
 		out.Body.Searched = searched
 		out.Body.Hits, out.Body.Results = enrichHitRows(ctx, reg, rrfMerge(lists, limit))
+		return out, nil
+	}
+}
+
+// vectorStoreFetchIn is GET /v1/vector_stores/{index}/fetch?id=<doc_id>:
+// the fetch half of the search+fetch convention. Read-only — it opens the
+// store with reg.Read (never creating it) and reassembles the document's
+// indexed text; it writes nothing, not even the quality log that
+// getDocumentOp records.
+type vectorStoreFetchIn struct {
+	Index string `path:"index"`
+	ID    string `query:"id"`
+	Path  string `query:"path"` // alias for id
+}
+
+type vectorStoreFetchOut struct {
+	Body struct {
+		ID       string `json:"id"`
+		Title    string `json:"title"`
+		Text     string `json:"text"`
+		URL      string `json:"url"`
+		Metadata struct {
+			Index     string `json:"index"`
+			DocID     string `json:"doc_id"`
+			Rel       string `json:"rel,omitempty"`
+			Pages     int    `json:"pages"`
+			Truncated bool   `json:"truncated,omitempty"`
+		} `json:"metadata"`
+	}
+}
+
+func vectorStoreFetchOp(reg *raglit.Registry) func(context.Context, *vectorStoreFetchIn) (*vectorStoreFetchOut, error) {
+	return func(ctx context.Context, in *vectorStoreFetchIn) (*vectorStoreFetchOut, error) {
+		id := in.ID
+		if id == "" {
+			id = in.Path
+		}
+		if id == "" {
+			return nil, huma.Error400BadRequest("id is required")
+		}
+		st, err := readIdx(ctx, reg, in.Index)
+		if err != nil {
+			return nil, err
+		}
+		ms, err := st.MatchDocuments(id)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("resolve", err)
+		}
+		if len(ms) == 0 {
+			return nil, huma.Error404NotFound(fmt.Sprintf("no document matches %q", id))
+		}
+		if len(ms) > 1 {
+			return nil, huma.Error409Conflict(fmt.Sprintf("%q is ambiguous — matches %d documents", id, len(ms)))
+		}
+		content, err := st.DocText(ms[0].Path, 0, 0, 0)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("fetch", err)
+		}
+		rel := content.Path
+		if v, verr := indexView(st); verr == nil {
+			rel = v.rel(content.Path)
+		}
+		out := &vectorStoreFetchOut{}
+		out.Body.ID = in.Index + ":" + rel
+		out.Body.Title = content.Title
+		out.Body.Text = content.Text
+		out.Body.URL = "/v1/vector_stores/" + url.PathEscape(in.Index) + "/fetch?id=" + url.QueryEscape(rel)
+		out.Body.Metadata.Index = in.Index
+		out.Body.Metadata.DocID = content.Path
+		out.Body.Metadata.Rel = rel
+		out.Body.Metadata.Pages = len(content.Pages)
+		out.Body.Metadata.Truncated = content.Truncated
 		return out, nil
 	}
 }

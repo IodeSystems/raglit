@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -65,6 +66,60 @@ func daemonToolHandlersFor(base string, defLimit int, cv clientView) toolHandler
 				return mcp.NewToolResultErrorFromErr("daemon", err), nil
 			}
 			return mcp.NewToolResultText(string(trimSearchHits(stripNSJSON(stripSchema(b), ns)))), nil
+		},
+
+		fetch: func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id, err := req.RequireString("id")
+			if err != nil {
+				return mcp.NewToolResultError("id is required"), nil
+			}
+			index, path := req.GetString("index", ""), id
+			if index == "" {
+				if idx, rest, ok := strings.Cut(id, ":"); ok {
+					index, path = idx, rest
+				} else {
+					return mcp.NewToolResultError("id must be <index>:<doc_id> or pass index with a document path"), nil
+				}
+			} else if rest, ok := strings.CutPrefix(path, index+":"); ok {
+				path = rest
+			}
+			daemonIndex := cv.read(index)
+			b, err := daemonGet(base, "/v1/vector_stores/"+url.PathEscape(daemonIndex)+"/fetch", url.Values{"id": {path}})
+			if err != nil {
+				return mcp.NewToolResultErrorFromErr("fetch", err), nil
+			}
+			// Reshape like get_document: un-namespace the index the daemon
+			// named, in id, metadata and url, so all three agree locally.
+			var out struct {
+				ID       string `json:"id"`
+				Title    string `json:"title"`
+				Text     string `json:"text"`
+				URL      string `json:"url"`
+				Metadata struct {
+					Index     string `json:"index"`
+					DocID     string `json:"doc_id"`
+					Rel       string `json:"rel,omitempty"`
+					Pages     int    `json:"pages"`
+					Truncated bool   `json:"truncated,omitempty"`
+				} `json:"metadata"`
+			}
+			if err := json.Unmarshal(stripSchema(b), &out); err != nil {
+				return mcp.NewToolResultErrorFromErr("fetch", err), nil
+			}
+			local := nsStrip(ns, daemonIndex)
+			if rest, ok := strings.CutPrefix(out.ID, daemonIndex+":"); ok {
+				out.ID = local + ":" + rest
+			}
+			out.Metadata.Index = local
+			if u, uerr := url.Parse(out.URL); uerr == nil {
+				u.Path = "/v1/vector_stores/" + local + "/fetch"
+				out.URL = u.String()
+			}
+			res, err := json.Marshal(out)
+			if err != nil {
+				return mcp.NewToolResultErrorFromErr("fetch", err), nil
+			}
+			return mcp.NewToolResultText(string(res)), nil
 		},
 
 		searchFigures: func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
