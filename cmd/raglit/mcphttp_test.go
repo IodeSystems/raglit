@@ -6,6 +6,7 @@ import (
 	flag "github.com/spf13/pflag"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/iodesystems/agentkit/ragnotify"
 	"github.com/iodesystems/raglit"
 )
 
@@ -555,16 +557,16 @@ func trimTestDaemonSearch() []byte {
 	return []byte(`{
 		"$schema": "http://x/y.json",
 		"hits": [
-			{"index":"acme__notes","doc_id":"`+root+`/records/a.md","title":"A","page":2,
+			{"index":"acme__notes","doc_id":"` + root + `/records/a.md","title":"A","page":2,
 			 "score":0.91,"snippet":"the alpha text","caveat":"a model's description, not the record",
-			 "trust":{"kind":"caption"},"rel":"records/a.md","root":"`+root+`",
+			 "trust":{"kind":"caption"},"rel":"records/a.md","root":"` + root + `",
 			 "matched_terms":["alpha"],"query_terms":2},
-			{"index":"acme__notes","doc_id":"`+root+`/records/b.md","title":"B","page":0,
+			{"index":"acme__notes","doc_id":"` + root + `/records/b.md","title":"B","page":0,
 			 "score":0.55,"snippet":"the beta text","caveat":"a model's description, not the record",
-			 "rel":"records/b.md","root":"`+root+`","similarity":0.77,
+			 "rel":"records/b.md","root":"` + root + `","similarity":0.77,
 			 "matched_terms":["beta"],"query_terms":1},
-			{"index":"acme__notes","doc_id":"`+root+`/c.md","title":"C","page":0,
-			 "score":0.4,"snippet":"plain text","rel":"c.md","root":"`+root+`",
+			{"index":"acme__notes","doc_id":"` + root + `/c.md","title":"C","page":0,
+			 "score":0.4,"snippet":"plain text","rel":"c.md","root":"` + root + `",
 			 "matched_terms":["plain"],"query_terms":1}
 		],
 		"searched":["acme__notes"]
@@ -684,6 +686,71 @@ func TestTrimSearchHits_StableFieldsSurvive(t *testing.T) {
 		if h[k] != v {
 			t.Errorf("stable field %q = %v, want %v", k, h[k], v)
 		}
+	}
+}
+
+// F42: trimSearchHits builds the convention's results next to hits, in
+// lockstep and order, from the trimmed hits; hits stay present and
+// ragnotify.ParseHits reads the response unchanged. The empty case carries
+// an empty results list, not a missing one.
+func TestMCPSearchCarriesResultsNextToHits(t *testing.T) {
+	out := trimSearchHits(trimTestDaemonSearch())
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatalf("not JSON: %s", out)
+	}
+	hits := trimTestHits(t, out) // also asserts 3 hits, paths relativised
+	rows, _ := m["results"].([]any)
+	if len(rows) != len(hits) {
+		t.Fatalf("results=%d hits=%d, want lockstep: %s", len(rows), len(hits), out)
+	}
+	want := []struct{ id, title, path string }{
+		{"acme__notes:records/a.md", "A", "records/a.md"},
+		{"acme__notes:records/b.md", "B", "records/b.md"},
+		{"acme__notes:c.md", "C", "c.md"},
+	}
+	for i, w := range want {
+		r, _ := rows[i].(map[string]any)
+		if r["id"] != w.id || r["title"] != w.title {
+			t.Errorf("results[%d] id=%v title=%v, want %q %q", i, r["id"], r["title"], w.id, w.title)
+		}
+		u, err := url.Parse(r["url"].(string))
+		if err != nil || u.Path != "/api/get-document" || u.Query().Get("index") != "acme__notes" || u.Query().Get("path") != w.path {
+			t.Errorf("results[%d] url=%v, want /api/get-document?index=acme__notes&path=%s", i, r["url"], w.path)
+		}
+		md, _ := r["metadata"].(map[string]any)
+		if md["index"] != "acme__notes" || md["doc_id"] != w.path {
+			t.Errorf("results[%d] metadata=%v, want index acme__notes doc_id %s", i, r["metadata"], w.path)
+		}
+	}
+	// Trust survives inside results metadata; caveats stay in the one
+	// deduped top-level list, not repeated per result.
+	if md, _ := rows[0].(map[string]any)["metadata"].(map[string]any); md["trust"] == nil {
+		t.Errorf("results[0] metadata lost trust: %v", rows[0])
+	}
+	if c, _ := m["caveats"].([]any); len(c) != 1 {
+		t.Errorf("caveats = %v, want the one deduped caveat", m["caveats"])
+	}
+	if strings.Contains(string(out), "/srv/corpus") {
+		t.Errorf("absolute root leaked into results: %s", out)
+	}
+	parsed, err := ragnotify.ParseHits(string(out))
+	if err != nil {
+		t.Fatalf("ragnotify.ParseHits: %v\n%s", err, out)
+	}
+	if len(parsed) != 3 || parsed[0].DocID != "records/a.md" || parsed[0].Title != "A" {
+		t.Fatalf("ParseHits lost hits: %+v", parsed)
+	}
+	// Empty: results is an empty list, alongside an empty hits list.
+	var empty map[string]any
+	if err := json.Unmarshal(trimSearchHits([]byte(`{"hits":[],"searched":["i"]}`)), &empty); err != nil {
+		t.Fatal(err)
+	}
+	if rs, ok := empty["results"].([]any); !ok || len(rs) != 0 {
+		t.Errorf("empty search results=%v, want []", empty["results"])
+	}
+	if hs, ok := empty["hits"].([]any); !ok || len(hs) != 0 {
+		t.Errorf("empty search hits=%v, want []", empty["hits"])
 	}
 }
 

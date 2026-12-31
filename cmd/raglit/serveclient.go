@@ -378,20 +378,27 @@ func setIntIf(v url.Values, key string, n int) {
 // (score, matched_terms, query_terms, trust, root) are absent. The stable
 // fields — index, doc_id, title, page, snippet, rel, origin, similarity,
 // summary — survive unrenamed, so dun and agentkit's ragnotify.ParseHits read
-// the response unchanged.
+// the response unchanged. Next to hits it builds the search+fetch
+// convention's results (id, title, url) from the same trimmed hits, in the
+// same order; a result's metadata preserves origin and trust (caveats stay
+// in the one deduped top-level list), so a model's reading is not shown as
+// the record by a client that reads only results. Results are rebuilt
+// here, not passed through, so namespace
+// stripping and root-relativisation apply to them too.
 func trimSearchHits(b []byte) []byte {
 	var in struct {
 		Hits []struct {
-			Index      string   `json:"index"`
-			DocID      string   `json:"doc_id"`
-			Title      string   `json:"title"`
-			Page       int      `json:"page"`
-			Snippet    string   `json:"snippet"`
-			Origin     string   `json:"origin"`
-			Caveat     string   `json:"caveat"`
-			Rel        string   `json:"rel"`
-			Similarity *float64 `json:"similarity"`
-			Summary    string   `json:"summary"`
+			Index      string          `json:"index"`
+			DocID      string          `json:"doc_id"`
+			Title      string          `json:"title"`
+			Page       int             `json:"page"`
+			Snippet    string          `json:"snippet"`
+			Origin     string          `json:"origin"`
+			Caveat     string          `json:"caveat"`
+			Rel        string          `json:"rel"`
+			Similarity *float64        `json:"similarity"`
+			Summary    string          `json:"summary"`
+			Trust      json.RawMessage `json:"trust"`
 		} `json:"hits"`
 		Covers   json.RawMessage `json:"covers"`
 		Searched []string        `json:"searched"`
@@ -412,7 +419,20 @@ func trimSearchHits(b []byte) []byte {
 		Similarity *float64 `json:"similarity,omitempty"`
 		Summary    string   `json:"summary,omitempty"`
 	}
+	type mcpResult struct {
+		ID       string `json:"id"`
+		Title    string `json:"title"`
+		URL      string `json:"url"`
+		Metadata struct {
+			Index  string          `json:"index"`
+			DocID  string          `json:"doc_id"`
+			Page   int             `json:"page,omitempty"`
+			Origin string          `json:"origin,omitempty"`
+			Trust  json.RawMessage `json:"trust,omitempty"`
+		} `json:"metadata"`
+	}
 	hits := make([]mcpHit, 0, len(in.Hits))
+	results := make([]mcpResult, 0, len(in.Hits))
 	caveats := []string{}
 	seen := map[string]bool{}
 	for _, h := range in.Hits {
@@ -431,8 +451,18 @@ func trimSearchHits(b []byte) []byte {
 			Snippet: h.Snippet, Origin: h.Origin, Rel: h.Rel,
 			Similarity: h.Similarity, Summary: h.Summary,
 		})
+		var r mcpResult
+		r.ID = h.Index + ":" + id
+		r.Title = h.Title
+		r.URL = "/api/get-document?index=" + url.QueryEscape(h.Index) + "&path=" + url.QueryEscape(id)
+		r.Metadata.Index = h.Index
+		r.Metadata.DocID = id
+		r.Metadata.Page = h.Page
+		r.Metadata.Origin = h.Origin
+		r.Metadata.Trust = h.Trust
+		results = append(results, r)
 	}
-	out := map[string]any{"hits": hits, "searched": in.Searched}
+	out := map[string]any{"hits": hits, "results": results, "searched": in.Searched}
 	if len(caveats) > 0 {
 		out["caveats"] = caveats
 	}

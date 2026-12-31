@@ -100,7 +100,9 @@ func addRaglitTools(s *server.MCPServer, h toolHandlers) {
 		mcp.NewTool("search",
 			mcp.WithDescription(
 				"Search the document index(es). Returns ranked fragments as JSON "+
-					"{hits:[{index,doc_id,title,page,snippet,rel,origin,similarity,summary}],caveats:[...]}, "+
+					"{hits:[{index,doc_id,title,page,snippet,rel,origin,similarity,summary}],results:[{id,title,url,metadata}],caveats:[...]}, "+
+					"`results` mirrors `hits` one-to-one in the search+fetch convention "+
+					"(id is index:doc_id, url fetches the document). "+
 					"best first. `similarity` is the raw cosine when the vector side ranked "+
 					"the hit (use it for a fixed cut-off). A hit "+
 					"with origin=\"identity\" is the document's GENERATED caption/summary, and one "+
