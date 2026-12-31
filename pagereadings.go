@@ -223,12 +223,28 @@ func reconcileRetainedReadingsTx(ctx context.Context, tx *sql.Conn, path, hash s
 		path, hash); err != nil {
 		return err
 	}
-	// Same hash: clear the seat on every page holding a matching retained
-	// reading, then seat only the newest matching reading on each such page.
+	// Same hash: clear every active reading on a page whose newest matching
+	// retained reading is about to be seated, then seat only that reading.
+	// Clearing page-wide — not just stamped rows — matters because a machine
+	// re-read recorded between removal and SetDocumentHash may hold the
+	// seat: AddPageReading only protects 'corrected' readings from a
+	// machine, so a retained 'person' reading is unseated by it and the
+	// reseat below would otherwise leave both active. Pages blocked by a
+	// newer unstamped person-made reading are excluded here exactly as in
+	// the reseat below, so that reading keeps its seat.
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE page_readings SET active = 0
-		   WHERE doc = ? AND source != 'machine' AND content_hash = ? AND active = 1`,
-		path, hash); err != nil {
+		   WHERE doc = ? AND active = 1
+		     AND EXISTS (SELECT 1 FROM page_readings p
+		                 WHERE p.doc = page_readings.doc AND p.page = page_readings.page
+		                   AND p.source != 'machine' AND p.content_hash = ?
+		                   AND p.seq = (SELECT MAX(seq) FROM page_readings p2
+		                                WHERE p2.doc = p.doc AND p2.page = p.page
+		                                  AND p2.source != 'machine' AND p2.content_hash = ?)
+		                   AND NOT EXISTS (SELECT 1 FROM page_readings p3
+		                                   WHERE p3.doc = p.doc AND p3.page = p.page
+		                                     AND p3.source != 'machine' AND p3.content_hash = ''
+		                                     AND p3.seq > p.seq))`, path, hash, hash); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,

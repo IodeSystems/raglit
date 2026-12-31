@@ -120,3 +120,91 @@ func TestRetainedReadings_ReappliedOnSameHash(t *testing.T) {
 		t.Fatalf("machine re-read unseated the reapplied reading: %+v", active[1])
 	}
 }
+
+// A machine re-read between removal and SetDocumentHash unseats a retained
+// 'person' reading (only 'corrected' holds against a machine), so by the
+// time the same-hash reseat runs the machine reading holds the seat. The
+// reseat must clear it: exactly one active reading may remain, the retained
+// person one.
+func TestRetainedReadings_ReseatClearsMachineReadingOnSameHash(t *testing.T) {
+	ctx := context.Background()
+	s := openMem(t)
+	const path = "file:///reingest-machine-between.pdf"
+	retainedDoc(t, s, ctx, path)
+
+	// Production order: ingest, then recordPageReadings (a machine
+	// AddPageReading), then SetDocumentHash. Ingest alone adds no readings.
+	must(t, s.Ingest(ctx, Document{Path: path, Title: "R", Fragments: []Fragment{
+		{Page: 1, Text: "new machine page one"}, {Page: 2, Text: "new machine page two"}, {Page: 3, Text: "new machine page three"}}}))
+	must(t, s.AddPageReading(ctx, PageReading{Doc: path, Page: 3, Text: "machine re-read three", Source: "machine", Engine: "vision"}))
+
+	// Precondition: the machine reading unseated the retained 'person' one.
+	got, err := s.PageReadings(ctx, path, 3)
+	must(t, err)
+	if len(got) != 2 {
+		t.Fatalf("page 3 readings before SetDocumentHash = %+v, want retained + machine", got)
+	}
+	if got[0].Active || !got[1].Active || got[1].Text != "machine re-read three" {
+		t.Fatalf("precondition: page 3 before SetDocumentHash = %+v, want only the machine reading active", got)
+	}
+
+	must(t, s.SetDocumentHash(path, "hash-v1"))
+
+	// Exactly one active reading on page 3, and it is the retained person
+	// reading. Counting via PageReadings, not ActiveReadings: the map's
+	// unordered assignment could hide a second active row.
+	got, err = s.PageReadings(ctx, path, 3)
+	must(t, err)
+	if len(got) != 2 {
+		t.Fatalf("page 3 readings after SetDocumentHash = %+v, want retained + machine history", got)
+	}
+	activeCount := 0
+	for _, r := range got {
+		if r.Active {
+			activeCount++
+			if r.Text != "person made three" || r.Source != "person" {
+				t.Fatalf("active page 3 reading = %+v, want the retained person reading", r)
+			}
+		}
+	}
+	if activeCount != 1 {
+		t.Fatalf("page 3 has %d active readings after reseat: %+v, want exactly 1", activeCount, got)
+	}
+	active, err := s.ActiveReadings(ctx, path)
+	must(t, err)
+	if a := active[3]; a.Text != "person made three" || a.Source != "person" {
+		t.Fatalf("ActiveReadings page 3 = %+v, want the retained person reading", active[3])
+	}
+}
+
+// The newer-unstamped guard must survive the reseat's seat-clearing: a
+// person-made reading recorded after removal (unstamped, newer seq) on the
+// same page is not unseated by a same-hash re-ingest.
+func TestRetainedReadings_NewUnstampedReadingNotUnseatedBySameHash(t *testing.T) {
+	ctx := context.Background()
+	s := openMem(t)
+	const path = "file:///reingest-newer-unstamped.pdf"
+	retainedDoc(t, s, ctx, path)
+
+	// Newer than the retained page-3 reading, made after removal: unstamped.
+	must(t, s.AddPageReading(ctx, PageReading{Doc: path, Page: 3, Text: "newer post-removal three", Source: "corrected", By: "carl"}))
+
+	must(t, s.Ingest(ctx, Document{Path: path, Title: "R", Fragments: []Fragment{
+		{Page: 1, Text: "new machine page one"}, {Page: 2, Text: "new machine page two"}, {Page: 3, Text: "new machine page three"}}}))
+	must(t, s.SetDocumentHash(path, "hash-v1"))
+
+	got, err := s.PageReadings(ctx, path, 3)
+	must(t, err)
+	activeCount := 0
+	for _, r := range got {
+		if r.Active {
+			activeCount++
+			if r.Text != "newer post-removal three" {
+				t.Fatalf("active page 3 reading = %+v, want the newer unstamped reading", r)
+			}
+		}
+	}
+	if activeCount != 1 {
+		t.Fatalf("page 3 has %d active readings after same-hash re-ingest: %+v, want exactly 1", activeCount, got)
+	}
+}
