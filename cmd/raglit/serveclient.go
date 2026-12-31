@@ -27,6 +27,11 @@ func daemonToolHandlers(base string, defLimit int, ns string, shared []string) t
 // daemonToolHandlersFor is daemonToolHandlers for a client view: with cwd set,
 // a call that names no index reads the indexes scoped to cwd (index scopes).
 func daemonToolHandlersFor(base string, defLimit int, cv clientView) toolHandlers {
+	// The proxies below use http.Get/http.DefaultClient, whose auth
+	// transport only attaches the daemon token to trusted hosts. Trusting
+	// here, not only in ensureDaemon, keeps a handler built directly (the
+	// daemon's own /mcp loop included) authorised against an auth-on daemon.
+	trustDaemon(base)
 	ns, shared := cv.ns, cv.shared
 	return toolHandlers{
 		forget: forgetHandler(func(name string) (string, error) {
@@ -374,7 +379,7 @@ func setIntIf(v url.Values, key string, n int) {
 // the response unchanged.
 func trimSearchHits(b []byte) []byte {
 	var in struct {
-		Hits   []struct {
+		Hits []struct {
 			Index      string   `json:"index"`
 			DocID      string   `json:"doc_id"`
 			Title      string   `json:"title"`

@@ -3,13 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	flag "github.com/spf13/pflag"
+
+	"github.com/iodesystems/raglit"
 )
 
 func callTool(t *testing.T, h server.ToolHandlerFunc, args map[string]any) string {
@@ -131,5 +137,99 @@ func TestServeClient_IngestExplainAndAnalyze(t *testing.T) {
 	}
 	if !strings.Contains(out, "fragments") {
 		t.Fatalf("analyze response missing fragments: %s", out)
+	}
+}
+
+// TestServeClient_ManageIndexBearerToken proves the proxied manage_index
+// status path carries the daemon bearer token when the daemon has auth on:
+// daemonControls.state makes two proxied GETs (/api/index/ignore and
+// /indexes), and both must be authorised, not just the tool call as a whole.
+// The daemon is built with daemonAuth (admin-token mode) and the client
+// transport is installed the way main does it; the handler is then built
+// exactly as serve builds it, with no extra trust step.
+func TestServeClient_ManageIndexBearerToken(t *testing.T) {
+	testAuthOnce.Do(func() {
+		os.Setenv("RAGLIT_TOKEN", testToken)
+		installDaemonAuth()
+	})
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, adminTokenFile), []byte(testToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := raglit.OpenRegistry(raglit.Home(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.Close() })
+	st, err := reg.Get("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Ingest(context.Background(), raglit.Document{
+		Path: "file:///notes.md", Title: "Notes",
+		Fragments: []raglit.Fragment{{Text: "the refresh token rotates on every use"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mw, _, err := daemonAuth(context.Background(), reg, nil, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	lf := addLLMFlags(fs)
+	_ = fs.Parse(nil)
+	lf.resolve(raglit.Home(root))
+	h, err := buildGatHandler(reg, lf, raglit.Home(root), 8, nil, raglit.GCPolicy{}, nil, ingestFragParams{})
+	if err != nil {
+		t.Fatalf("buildGatHandler: %v", err)
+	}
+
+	type seenReq struct{ method, path, auth string }
+	var mu sync.Mutex
+	var seen []seenReq
+	record := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, seenReq{r.Method, r.URL.Path, r.Header.Get("Authorization")})
+		mu.Unlock()
+		mw(h).ServeHTTP(w, r)
+	})
+	srv := httptest.NewServer(record)
+	t.Cleanup(srv.Close)
+
+	// Auth is really on: before any handler is built, the daemon refuses an
+	// unauthorised request. (The client transport only attaches a token to
+	// trusted hosts, and this fresh server's host is not one yet.)
+	if code, _ := doAs(t, "GET", srv.URL+"/indexes", "", ""); code != http.StatusUnauthorized {
+		t.Fatalf("unauthorised GET /indexes: %d, want 401", code)
+	}
+	// Forget the probe: only requests the handler makes count below.
+	mu.Lock()
+	seen = nil
+	mu.Unlock()
+
+	out := callTool(t, daemonToolHandlers(srv.URL, 8, "", nil).manageIndex,
+		map[string]any{"action": "status", "index": "default"})
+	if !strings.Contains(out, `"index":"default"`) || !strings.Contains(out, `"paused":false`) || !strings.Contains(out, `"builtin"`) {
+		t.Fatalf("status: %s", out)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, path := range []string{"/api/index/ignore", "/indexes"} {
+		var got []seenReq
+		for _, s := range seen {
+			if s.path == path {
+				got = append(got, s)
+			}
+		}
+		if len(got) == 0 {
+			t.Fatalf("proxied status never called %s: seen %v", path, seen)
+		}
+		for _, s := range got {
+			if s.method != http.MethodGet || s.auth != "Bearer "+testToken {
+				t.Fatalf("%s %s carried Authorization %q, want GET with the daemon bearer token (seen %v)", s.method, s.path, s.auth, seen)
+			}
+		}
 	}
 }
