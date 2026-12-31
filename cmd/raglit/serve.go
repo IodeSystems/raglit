@@ -127,6 +127,8 @@ func addRaglitTools(s *server.MCPServer, h toolHandlers) {
 			mcp.WithString("index", mcp.Description("index name, or comma-separated names; empty = all")),
 			mcp.WithString("path", mcp.Description("constrain to documents whose path starts with this prefix (a subtree; use a trailing / for a clean directory)")),
 			mcp.WithNumber("limit", mcp.Description("max results (default 8)")),
+			mcp.WithOutputSchema[searchOutSchema](),
+			mcp.WithReadOnlyHintAnnotation(true),
 		),
 		h.search,
 	)
@@ -140,6 +142,8 @@ func addRaglitTools(s *server.MCPServer, h toolHandlers) {
 					"only when `id` is a bare document path."),
 			mcp.WithString("id", mcp.Required(), mcp.Description("hit id from search results (<index>:<doc_id>), or a document path when `index` is given")),
 			mcp.WithString("index", mcp.Description("index name; only when `id` is a bare document path")),
+			mcp.WithOutputSchema[fetchOutSchema](),
+			mcp.WithReadOnlyHintAnnotation(true),
 		),
 		h.fetch,
 	)
@@ -359,6 +363,73 @@ func addRaglitTools(s *server.MCPServer, h toolHandlers) {
 type citeOutSchema struct {
 	Recorded bool   `json:"recorded"`
 	DocID    string `json:"doc_id"`
+}
+
+// searchOutSchema is the output shape of the search tool, as rendered by
+// trimSearchHits: ranked hits next to the search+fetch convention's results
+// (mirroring hits one-to-one), plus the indexes searched and, when hits are
+// empty, a covers digest per index. caveats/skipped/facets appear only when
+// the search produced them.
+type searchOutSchema struct {
+	Hits     []searchHitOutSchema    `json:"hits"`
+	Results  []searchResultOutSchema `json:"results"`
+	Searched []string                `json:"searched,omitempty"`
+	Caveats  []string                `json:"caveats,omitempty"`
+	Covers   []raglit.IndexDigest    `json:"covers,omitempty"`
+	Skipped  []string                `json:"skipped,omitempty"`
+	Facets   []raglit.Facet          `json:"facets,omitempty"`
+}
+
+// searchHitOutSchema is one ranked fragment in a search response.
+type searchHitOutSchema struct {
+	Index      string   `json:"index"`
+	DocID      string   `json:"doc_id"`
+	Title      string   `json:"title"`
+	Page       int      `json:"page"`
+	Snippet    string   `json:"snippet"`
+	Origin     string   `json:"origin,omitempty"`
+	Rel        string   `json:"rel"`
+	Similarity *float64 `json:"similarity,omitempty"`
+	Summary    string   `json:"summary,omitempty"`
+}
+
+// searchResultOutSchema is one entry of the search+fetch convention's
+// results: id fetches the document via the fetch tool. Metadata preserves
+// origin and trust so a model's reading is not shown as the record by a
+// client that reads only results.
+type searchResultOutSchema struct {
+	ID       string                        `json:"id"`
+	Title    string                        `json:"title"`
+	URL      string                        `json:"url"`
+	Metadata searchResultMetadataOutSchema `json:"metadata"`
+}
+
+// searchResultMetadataOutSchema is the metadata carried by a search result.
+type searchResultMetadataOutSchema struct {
+	Index  string           `json:"index"`
+	DocID  string           `json:"doc_id"`
+	Page   int              `json:"page,omitempty"`
+	Origin string           `json:"origin,omitempty"`
+	Trust  *raglit.HitTrust `json:"trust,omitempty"`
+}
+
+// fetchOutSchema is the output shape of the fetch tool: the document's
+// indexed text, as returned read-only by the daemon fetch endpoint.
+type fetchOutSchema struct {
+	ID       string                 `json:"id"`
+	Title    string                 `json:"title"`
+	Text     string                 `json:"text"`
+	URL      string                 `json:"url"`
+	Metadata fetchMetadataOutSchema `json:"metadata"`
+}
+
+// fetchMetadataOutSchema is the metadata carried by a fetch response.
+type fetchMetadataOutSchema struct {
+	Index     string `json:"index"`
+	DocID     string `json:"doc_id"`
+	Rel       string `json:"rel,omitempty"`
+	Pages     int    `json:"pages"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // selectIndexes resolves the `index` argument to a concrete set of names: empty

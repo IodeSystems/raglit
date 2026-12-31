@@ -3,7 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"testing"
+
+	mcpclient "github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/iodesystems/agentkit/ragnotify"
 	"github.com/iodesystems/raglit"
@@ -68,5 +74,66 @@ func TestServeOutput_ParsedByRagnotify(t *testing.T) {
 	// the trimming).
 	if parsed[0].DocID != "auth.md" || parsed[0].Title != "Auth" || parsed[0].Line == "" || parsed[0].Score != 0 {
 		t.Fatalf("round-trip lost fields or kept an internal field: %+v", parsed[0])
+	}
+}
+
+// F42: search and fetch carry an output schema and a read-only annotation,
+// so a client inspecting the tool definitions sees the result shape and
+// that calling them writes nothing.
+func TestSearchAndFetchToolsCarryOutputSchemaAndReadOnlyAnnotation(t *testing.T) {
+	s := server.NewMCPServer("t", "0")
+	addRaglitTools(s, daemonToolHandlers("http://x", 8, "p", nil))
+	// Inspect the tools as a client does, over the wire: GetTool returns a
+	// server-side wrapper, but ListTools returns the mcp.Tool a client sees.
+	srv := httptest.NewServer(server.NewStreamableHTTPServer(s, server.WithStateLess(true)))
+	defer srv.Close()
+	c, err := mcpclient.NewStreamableHttpClient(srv.URL, transport.WithHTTPHeaders(map[string]string{"Authorization": "Bearer x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx := context.Background()
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	initReq := mcp.InitializeRequest{}
+	initReq.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+	initReq.Params.ClientInfo = mcp.Implementation{Name: "test", Version: "0"}
+	if _, err := c.Initialize(ctx, initReq); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := c.ListTools(ctx, mcp.ListToolsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]mcp.Tool{}
+	for _, tl := range listed.Tools {
+		byName[tl.Name] = tl
+	}
+	for _, tc := range []struct {
+		name  string
+		props []string
+	}{
+		{"search", []string{"hits", "results"}},
+		{"fetch", []string{"id", "title", "text", "url", "metadata"}},
+	} {
+		tool, ok := byName[tc.name]
+		if !ok {
+			t.Fatalf("%s tool not listed", tc.name)
+		}
+		if tool.OutputSchema.Properties == nil {
+			t.Errorf("%s tool has no output schema properties", tc.name)
+			continue
+		}
+		for _, p := range tc.props {
+			if _, ok := tool.OutputSchema.Properties[p]; !ok {
+				t.Errorf("%s output schema missing %q: %v", tc.name, p, tool.OutputSchema.Properties)
+			}
+		}
+		if tool.Annotations.ReadOnlyHint == nil {
+			t.Errorf("%s tool annotations have no readOnlyHint", tc.name)
+		} else if !*tool.Annotations.ReadOnlyHint {
+			t.Errorf("%s readOnlyHint is false, want true", tc.name)
+		}
 	}
 }
