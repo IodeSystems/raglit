@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -123,11 +124,12 @@ func newAttestService(reg *raglit.Registry, name string, st *raglit.Store, root 
 // a wider corpus one: Root is the security boundary, and the home is an
 // unrelated tree from the corpus root. Candidates are only this index's
 // storage-origin documents, re-rooted through StoragePath so a copied home
-// still resolves. OnWrite is left unset: projecting a storage verdict onto
-// the index's @-spelled row is a separate concern from opening the document.
+// still resolves. OnWrite projects a storage verdict onto the index rows
+// the coverage count reads — see projectStorageVerdicts.
 func newStorageAttestService(reg *raglit.Registry, name string, st *raglit.Store, root string) *service.Service {
 	return &service.Service{
 		Root: root, Ident: indexIdentity(reg, name), Ev: multiEvidence{root: root},
+		OnWrite: projectStorageVerdicts(st, root),
 		Candidates: func(context.Context) ([]string, error) {
 			paths, err := st.DocumentPaths()
 			if err != nil {
@@ -383,6 +385,73 @@ func projectVerdicts(st *raglit.Store, root string) func(string) error {
 		}
 		return st.PutAttestations(rel, log)
 	}
+}
+
+// projectStorageVerdicts re-projects one storage asset's log into the index
+// after a ruling, keyed so the F25 coverage count sees it.
+//
+// projectVerdicts keys by Rel(corpusRoot, assetPath), which for a storage
+// asset is a ".."-climbing path, and Rel(storageHome, assetPath) — the
+// storage asset's own spelling — matches neither reader of the projection.
+// The coverage query (storecoverage.go) joins attestations.doc on
+// documents.path, the indexed spelling: the absolute path for an attachment
+// and the file:// URL for an upload, so the asset's on-disk path is not
+// always the key. The display spelling, "@"+StorageRel, is the other
+// spelling a reader uses for the same document (docView.rel). Project under
+// both, so a verdict is recorded once in the log and visible under either
+// spelling; CoverageFor counts documents, not projection keys, so the
+// second key does not double-count it.
+func projectStorageVerdicts(st *raglit.Store, root string) func(string) error {
+	return func(assetPath string) error {
+		log, err := attest.ReadLog(assetPath)
+		if err != nil {
+			return err
+		}
+		var keys []string
+		add := func(k string) {
+			if k != "" && !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+		if p, ok := indexedStoragePath(st, assetPath); ok {
+			add(p)
+		}
+		if rel, ok := storageRel(st, assetPath); ok {
+			add(storagePrefix + filepath.ToSlash(rel))
+		}
+		if len(keys) == 0 {
+			rel, rerr := filepath.Rel(root, assetPath)
+			if rerr != nil {
+				rel = filepath.Base(assetPath)
+			}
+			add(rel)
+		}
+		for _, k := range keys {
+			if err := st.PutAttestations(k, log); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+// indexedStoragePath returns the indexed spelling (documents.path) of the
+// storage document whose bytes are assetPath, resolving a copied storage
+// home and file:// upload identities through StoragePath.
+func indexedStoragePath(st *raglit.Store, assetPath string) (string, bool) {
+	paths, err := st.DocumentPaths()
+	if err != nil {
+		return "", false
+	}
+	for _, p := range paths {
+		if strings.TrimPrefix(p, "file://") == assetPath {
+			return p, true
+		}
+		if actual, ok := st.StoragePath(p); ok && actual == assetPath {
+			return p, true
+		}
+	}
+	return "", false
 }
 
 // indexIdentity is attest's view of the daemon's auth for one index. Auth off →
