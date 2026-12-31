@@ -749,3 +749,62 @@ func TestRunIdentity_LogsIndexAboutNotice(t *testing.T) {
 		}
 	})
 }
+
+func TestRunIdentity_ConvergesMixedCorpusOnConfiguredModel(t *testing.T) {
+	reg, err := OpenScopedRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reg.Close() })
+	st, err := reg.Get("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"/corpus/scan_000.pdf", "/corpus/scan_001.pdf", "/corpus/scan_002.pdf", "/corpus/scan_003.pdf"}
+	for _, p := range paths {
+		if err := st.Ingest(context.Background(), Document{
+			Path: p, Title: p, Fragments: []Fragment{{Page: 1, Ord: 0, Text: psaText}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setCaptionModel(t, st, paths[0], IdentityByMachine, "model-a")
+	setCaptionModel(t, st, paths[1], IdentityByMachine, "model-b")
+	setCaptionModel(t, st, paths[2], IdentityByPerson, "carl")
+	setCaptionModel(t, st, paths[3], IdentityByMachine, "model-a")
+	if err := st.SetMeta(metaIndexAbout, "An index about the corpus as it stood.", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMeta(metaIndexAboutDocs, strconv.Itoa(len(paths)), 1); err != nil {
+		t.Fatal(err)
+	}
+	c := &countingChatter{}
+	st.SetIdentifier(NewIdentifier(c, "model-b"))
+	r := &Runner{Stores: reg, IdentitySlots: 2, Logf: t.Logf}
+	ctx, cancel := context.WithCancel(context.Background())
+	returned := make(chan struct{})
+	go func() { defer close(returned); r.runIdentity(ctx) }()
+	defer func() { cancel(); <-returned }()
+
+	waitFor(t, "the stale-model documents to converge on model-b", func() bool {
+		for _, p := range []string{paths[0], paths[3]} {
+			id, err := st.DocumentIdentity(p)
+			if err != nil || id.Model != "model-b" || id.Source != IdentityByMachine {
+				return false
+			}
+		}
+		return true
+	})
+	c.mu.Lock()
+	calls := c.calls
+	c.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("model calls = %d — want exactly 2 (the two model-a documents)", calls)
+	}
+	if id, _ := st.DocumentIdentity(paths[1]); id.Model != "model-b" {
+		t.Errorf("matching document model = %q, want model-b untouched", id.Model)
+	}
+	if id, _ := st.DocumentIdentity(paths[2]); !id.ByPerson() || id.Model != "carl" {
+		t.Errorf("person's caption = %+v — want it left alone", id)
+	}
+}

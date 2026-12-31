@@ -762,7 +762,7 @@ func TestIdentityWorker_StaleCaptionIsReplaced(t *testing.T) {
 	ctx := context.Background()
 	path := "/corpus/scan_000.pdf"
 	if err := s.SetDocumentIdentity(ctx, path, DocIdentity{
-		Name: "2021-05-25 Form 21 purchase and sale agreement, executed (Ardley/Brannock)",
+		Name:    "2021-05-25 Form 21 purchase and sale agreement, executed (Ardley/Brannock)",
 		Summary: "copied", Source: IdentityByMachine}); err != nil {
 		t.Fatal(err)
 	}
@@ -934,5 +934,76 @@ func TestDrain_LeavesACurrentIndexAboutAlone(t *testing.T) {
 	}
 	if v, _ := s.Meta(metaIndexAboutDocs); v != "2" {
 		t.Errorf("the document count stamp moved to %q — want 2", v)
+	}
+}
+
+func setCaptionModel(t *testing.T, s *Store, path, source, model string) {
+	t.Helper()
+	if err := s.SetDocumentIdentity(context.Background(), path, DocIdentity{
+		Name: "Caption for " + path, Summary: "A document held in this corpus, summarised at sufficient length to be real.",
+		Kind: "analysis", Source: source, Model: model, At: 1,
+		ContentTags: []string{"purchase agreement", "parcel conveyance"}, RoleTags: []string{"reference"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnqueueStaleIdentityModel_RequeuesOnlyOtherModels(t *testing.T) {
+	s := storeWithDocs(t, 4)
+	paths := []string{"/corpus/scan_000.pdf", "/corpus/scan_001.pdf", "/corpus/scan_002.pdf", "/corpus/scan_003.pdf"}
+	setCaptionModel(t, s, paths[0], IdentityByMachine, "model-a")
+	setCaptionModel(t, s, paths[1], IdentityByMachine, "model-b")
+	setCaptionModel(t, s, paths[2], IdentitySupplied, "caller")
+	setCaptionModel(t, s, paths[3], IdentityByPerson, "model-a")
+	n, err := s.EnqueueStaleIdentityModel("model-b")
+	if err != nil || n != 2 {
+		t.Fatalf("EnqueueStaleIdentityModel = %d, %v — want 2 (model-a and supplied)", n, err)
+	}
+	jobs, err := s.IdentityJobs("pending", 10)
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("pending jobs = %v, %v — want 2", jobs, err)
+	}
+	got := map[string]bool{}
+	for _, j := range jobs {
+		if !j.Force {
+			t.Errorf("job %s not forced — an existing machine caption would be kept", j.Path)
+		}
+		got[j.Path] = true
+	}
+	if !got[paths[0]] || !got[paths[2]] || got[paths[1]] || got[paths[3]] {
+		t.Fatalf("queued = %v — want only %s and %s", got, paths[0], paths[2])
+	}
+}
+
+func TestEnqueueStaleIdentityModel_MatchingAndPersonLeftAlone(t *testing.T) {
+	s := storeWithDocs(t, 3)
+	setCaptionModel(t, s, "/corpus/scan_000.pdf", IdentityByMachine, "model-b")
+	setCaptionModel(t, s, "/corpus/scan_001.pdf", IdentityByPerson, "carl")
+	// scan_002 stays uncaptioned: no caption, nothing to converge.
+	n, err := s.EnqueueStaleIdentityModel("model-b")
+	if err != nil || n != 0 {
+		t.Fatalf("EnqueueStaleIdentityModel = %d, %v — want 0", n, err)
+	}
+	q, err := s.IdentityQueue()
+	if err != nil || q.Pending != 0 {
+		t.Fatalf("queue = %+v, %v — want nothing pending", q, err)
+	}
+}
+
+func TestEnqueueStaleIdentityModel_UnchangedConfigQueuesNothing(t *testing.T) {
+	s := storeWithDocs(t, 2)
+	setCaptionModel(t, s, "/corpus/scan_000.pdf", IdentityByMachine, "model-b")
+	setCaptionModel(t, s, "/corpus/scan_001.pdf", IdentityByMachine, "model-b")
+	if n, err := s.EnqueueStaleIdentityModel("model-b"); err != nil || n != 0 {
+		t.Fatalf("unchanged config queued %d, %v — want 0", n, err)
+	}
+	// An empty configured model converges on nothing, even for another model.
+	setCaptionModel(t, s, "/corpus/scan_000.pdf", IdentityByMachine, "model-a")
+	if n, err := s.EnqueueStaleIdentityModel(""); err != nil || n != 0 {
+		t.Fatalf("empty model queued %d, %v — want 0", n, err)
+	}
+	q, err := s.IdentityQueue()
+	if err != nil || q.Pending != 0 {
+		t.Fatalf("queue = %+v, %v — want nothing pending", q, err)
 	}
 }

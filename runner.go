@@ -376,6 +376,15 @@ func (r *Runner) runIdentity(ctx context.Context) {
 			if n, err := st.ReclaimIdentityJobs(); err == nil && n > 0 {
 				r.logf("raglit: identity queue %s: requeued %d orphaned job(s)", name, n)
 			}
+			// Convergence on the configured identity model: documents
+			// captioned by another model are re-queued (forced) before the
+			// pending gate, so a switch drains even when nothing else is
+			// pending. No identifier configured means no convergence.
+			if id := st.identity(); id != nil {
+				if n, err := st.EnqueueStaleIdentityModel(id.Model); err == nil && n > 0 {
+					r.logf("raglit: identity queue %s: requeued %d stale-model job(s)", name, n)
+				}
+			}
 			q, err := st.IdentityQueue()
 			if err != nil || q.Pending == 0 {
 				continue
