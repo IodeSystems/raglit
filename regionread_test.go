@@ -167,6 +167,80 @@ func TestRegionAboutCarriesTheParentProposedKind(t *testing.T) {
 	}
 }
 
+// AskWithHint routes on about.Kind: text kinds go to the transcription
+// client, diagram/figure/drawing kinds to the describer, everything else
+// (and an unconfigured OCR) to the default vision client — and the OCR's
+// own Client/Model are restored after every call, so one routed zone
+// cannot leak its model into the next.
+func TestAskWithHintSelectsModelByKind(t *testing.T) {
+	t.Parallel()
+	img := PageImage{Page: 1, Mime: "image/png", Data: []byte{0x89, 0x50, 0x4e, 0x47}}
+	var calls []string
+	vision := &namedChatter{name: "vision", calls: &calls, reply: "vision read"}
+	transcribe := &namedChatter{name: "transcription", calls: &calls, reply: "transcribed read"}
+	describe := &namedChatter{name: "describer", calls: &calls, reply: "described read"}
+	o := NewOCR(vision)
+	o.Model = "vision-1"
+	o.KindConfig = Config{VisionModel: "vision-1", TranscriptionModel: "transcription-1", DescribeModel: "describe-1"}
+	o.KindClients = map[string]Chatter{
+		"transcription-1": transcribe,
+		"describe-1":      describe,
+	}
+	ask := o.AskWithHint("")
+	for _, tc := range []struct{ kind, wantClient, wantText string }{
+		{"text-block", "transcription", "transcribed read"},
+		{"drawing", "describer", "described read"},
+		{"figure", "describer", "described read"},
+		{"diagram", "describer", "described read"},
+		{"table", "vision", "vision read"},
+		{"", "vision", "vision read"},
+	} {
+		before := len(calls)
+		reading, err := ask(context.Background(), img, RegionAbout{Page: 1, Depth: 1, Kind: tc.kind})
+		if err != nil {
+			t.Fatalf("kind %q: %v", tc.kind, err)
+		}
+		if len(calls) != before+1 || calls[len(calls)-1] != tc.wantClient {
+			t.Errorf("kind %q: calls %v, want last call %q", tc.kind, calls[before:], tc.wantClient)
+		}
+		if reading.text() != tc.wantText {
+			t.Errorf("kind %q: reading %q, want %q", tc.kind, reading.text(), tc.wantText)
+		}
+		if o.Client != vision || o.Model != "vision-1" {
+			t.Errorf("kind %q: OCR not restored after call: Model=%q, Client=%p (want vision-1)", tc.kind, o.Model, o.Client)
+		}
+	}
+
+	// No per-kind models configured: the closure is the old single-client
+	// one, whatever the kind.
+	calls = nil
+	plain := NewOCR(vision)
+	plain.Model = "vision-1"
+	askPlain := plain.AskWithHint("")
+	for _, kind := range []string{"text-block", "drawing"} {
+		if _, err := askPlain(context.Background(), img, RegionAbout{Page: 1, Depth: 1, Kind: kind}); err != nil {
+			t.Fatalf("unconfigured kind %q: %v", kind, err)
+		}
+	}
+	if len(calls) != 2 || calls[0] != "vision" || calls[1] != "vision" {
+		t.Errorf("unconfigured OCR: calls %v, want two vision calls", calls)
+	}
+
+	// A routed model with no client built for it falls back to the default
+	// client (and is not recorded as read by the missing model).
+	calls = nil
+	half := NewOCR(vision)
+	half.Model = "vision-1"
+	half.KindConfig = Config{VisionModel: "vision-1", TranscriptionModel: "transcription-1", DescribeModel: "describe-1"}
+	half.KindClients = map[string]Chatter{"describe-1": describe}
+	if _, err := half.AskWithHint("")(context.Background(), img, RegionAbout{Page: 1, Depth: 1, Kind: "text-block"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 || calls[0] != "vision" {
+		t.Errorf("text kind with no transcription client: calls %v, want one vision call", calls)
+	}
+}
+
 // The observed hazard: the model proposes, as a sub-region, the region it was
 // just given. Routing is by GEOMETRY, so a full-area proposal at the same
 // rotation is neither a descent nor a transform and is dropped.

@@ -35,6 +35,19 @@ type OCR struct {
 	// cannot be told from one a different model produced, and a corpus outlives
 	// several models.
 	Model string
+	// KindConfig carries the per-kind model ids (VisionModel,
+	// TranscriptionModel, DescribeModel) AskWithHint routes on. Only those
+	// three fields are consulted, via pickModelForKind. Zero — or a config
+	// with neither per-kind model set — leaves routing a no-op: every zone
+	// is read by Client/Model exactly as before.
+	KindConfig Config
+	// KindClients holds one client per per-kind model id, built by the host
+	// (cmd/raglit) from KindConfig. Keyed by model id, so a client is used
+	// only for the model it was built for; a kind whose routed model has no
+	// entry here falls back to Client/Model rather than being recorded as
+	// read by a model that never saw it. The VisionModel client is not
+	// stored here — it is Client itself.
+	KindClients map[string]Chatter
 	// Strategy is the name of the ocr strategy this OCR was built under
 	// (indexes.<name>.ocr_strategy, else the project default), resolved by
 	// the host and carried on Models. Empty when no strategy is named.

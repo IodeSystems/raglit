@@ -891,6 +891,27 @@ func ParseRegionReading(s string) RegionReading {
 	return out
 }
 
+// clientForKind returns the client and model id for a zone of the given
+// kind, or the OCR's default Client/Model when routing does not apply:
+// no per-kind clients, no per-kind models configured, the routed model is
+// the default one, or no client was built for the routed model. Falling
+// back silently to the default is right in every one of those cases —
+// reading with the wrong-but-present model beats refusing the zone, and
+// recording the default model is honest because it is the one that read.
+func (o *OCR) clientForKind(kind string) (Chatter, string) {
+	if len(o.KindClients) == 0 || !o.KindConfig.PerKindModelsConfigured() {
+		return o.Client, o.Model
+	}
+	want := pickModelForKind(o.KindConfig, kind)
+	if want == "" || want == o.Model {
+		return o.Client, o.Model
+	}
+	if client, ok := o.KindClients[want]; ok && client != nil {
+		return client, want
+	}
+	return o.Client, o.Model
+}
+
 // AskWithOCR builds an Ask that drives a VLM through the existing OCR client,
 // so the region walk inherits the page cache, the repetition guard and the
 // retry policy already in place.
@@ -907,6 +928,16 @@ func (o *OCR) AskWithOCR() func(context.Context, PageImage, RegionAbout) (Region
 func (o *OCR) AskWithHint(hint string) func(context.Context, PageImage, RegionAbout) (RegionReading, error) {
 	return func(ctx context.Context, img PageImage, about RegionAbout) (RegionReading, error) {
 		prev, prevCtx := o.Prompt, o.TraceCtx
+		prevClient, prevModel := o.Client, o.Model
+		// Route on the kind the PARENT proposed (about.Kind, threaded by
+		// readRegion). The model is baked into the client at construction,
+		// so routing swaps Client and Model together for this call only —
+		// PageAsSeen then traces and records the model that actually read
+		// the zone — and restores both with the prompt below. The walk
+		// stays model-agnostic: it only ever hands Ask a RegionAbout.
+		if client, model := o.clientForKind(about.Kind); client != o.Client || model != o.Model {
+			o.Client, o.Model = client, model
+		}
 		// Region identity for the trace, set alongside the prompt and restored
 		// with it, so there is no path where one is set and the other is not.
 		if about.Doc != "" || about.RegionID != "" {
@@ -942,7 +973,7 @@ func (o *OCR) AskWithHint(hint string) func(context.Context, PageImage, RegionAb
 		// not compete with the one being asked, and a turn that decides whether
 		// a page is upside down still benefits from knowing what the page is.
 		o.Prompt += HintBlock(o.Collection)
-		defer func() { o.Prompt, o.TraceCtx = prev, prevCtx }()
+		defer func() { o.Prompt, o.TraceCtx, o.Client, o.Model = prev, prevCtx, prevClient, prevModel }()
 		text, _, shrinks, err := o.PageAsSeen(ctx, img)
 		if err != nil {
 			// A looped region is not a failed one: the guard fired, which is

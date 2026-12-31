@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/iodesystems/agentkit/llm"
 	"github.com/iodesystems/raglit"
 	flag "github.com/spf13/pflag"
 )
@@ -109,6 +110,21 @@ func runRegions(args []string) error {
 
 	ocr := raglit.NewOCR(lf.visionClient())
 	ocr.Model = *lf.visionModel
+	// Per-kind routing (F11): when config names a transcription or
+	// describer model, build one client per such model on the vision
+	// endpoint, so AskWithHint can route each descended zone by its
+	// proposed kind. Unset, the OCR keeps its single vision client and
+	// routing is a no-op.
+	if cfg, _, cerr := raglit.LoadConfig(homeOf()); cerr == nil && cfg.PerKindModelsConfigured() {
+		ocr.KindConfig = cfg
+		ocr.KindClients = make(map[string]raglit.Chatter)
+		if cfg.TranscriptionModel != "" {
+			ocr.KindClients[cfg.TranscriptionModel] = lf.visionClientForModel(cfg.TranscriptionModel)
+		}
+		if cfg.DescribeModel != "" {
+			ocr.KindClients[cfg.DescribeModel] = lf.visionClientForModel(cfg.DescribeModel)
+		}
+	}
 	if *verbose {
 		ocr.Trace = os.Stderr
 	}
@@ -174,6 +190,15 @@ func runRegions(args []string) error {
 		fmt.Fprintf(os.Stderr, "\n%d region(s), %d leaf/leaves\n", len(root.Flatten()), len(root.Leaves()))
 	}
 	return rerr
+}
+
+// visionClientForModel builds a client for a per-kind model on the same
+// vision endpoint (and batch retry policy) as visionClient: per-kind
+// models differ from the vision model by id only.
+func (f *llmFlags) visionClientForModel(model string) *llm.Client {
+	c := llm.NewClient(f.or(f.vision).url, f.or(f.vision).key, model)
+	c.Retry5xxAttempts = visionRetry5xxAttempts
+	return c
 }
 
 // pageSizeInches reads a page's PHYSICAL size, which is the input that decides
