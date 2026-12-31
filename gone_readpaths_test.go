@@ -40,32 +40,58 @@ func TestGoneSourceDocumentsOmittedBeforePaginationOnEveryReadPath(t *testing.T)
 
 	t.Run("text search fills the page past gone hits", func(t *testing.T) {
 		s := openMem(t)
-		gone := filepath.Join(dir, "text", "gone.md")
-		// Repetition ranks the gone document first, so a LIMIT cut before
-		// dropping it would starve the page.
-		ingestFromFile(t, s, gone, strings.Repeat("zebra ", 12)+"canary")
-		must(t, os.Remove(gone))
-		for _, p := range []string{"present-a.md", "present-b.md", "present-c.md"} {
-			must(t, s.Ingest(ctx, Document{Path: p, Fragments: []Fragment{{Page: 1, Text: "zebra canary"}}}))
+		// Three gone documents, each ranked ahead of every present one by
+		// term repetition (present fragments are padded, so their single
+		// "zebra" scores lower). Three matters: the public Search
+		// over-fetches fetch=2*limit from searchLocal, so with only one
+		// gone hit ahead a SQL-LIMIT-then-dropGone searchLocal still
+		// fills the page; three gone hits ahead of a fetch of 4 leave
+		// only one present hit. The direct searchLocal call below
+		// discriminates regardless of that over-fetch factor.
+		var gonePaths []string
+		for i := range 3 {
+			gone := filepath.Join(dir, "text", "gone-"+string(rune('0'+i))+".md")
+			ingestFromFile(t, s, gone, strings.Repeat("zebra ", 12)+"canary")
+			must(t, os.Remove(gone))
+			gonePaths = append(gonePaths, gone)
 		}
-		hits, err := s.Search("zebra", 2)
+		for _, p := range []string{"present-a.md", "present-b.md", "present-c.md"} {
+			must(t, s.Ingest(ctx, Document{Path: p, Fragments: []Fragment{{Page: 1, Text: "zebra " + strings.Repeat("padding ", 30) + "canary"}}}))
+		}
+		// Directly, at the page size: a LIMIT applied before dropGone
+		// returns only gone hits here and drops to empty.
+		hits, err := s.searchLocal("zebra", SearchFilter{}, 2)
+		must(t, err)
+		if len(hits) != 2 {
+			t.Fatalf("searchLocal = %v, want 2 present hits", goneTestHitPaths(hits))
+		}
+		for _, h := range hits {
+			for _, gone := range gonePaths {
+				if h.Path == gone {
+					t.Fatalf("gone document in searchLocal results: %v", goneTestHitPaths(hits))
+				}
+			}
+		}
+		hits, err = s.Search("zebra", 2)
 		must(t, err)
 		if len(hits) != 2 {
 			t.Fatalf("search = %v, want 2 present hits", goneTestHitPaths(hits))
 		}
 		for _, h := range hits {
-			if h.Path == gone {
-				t.Fatalf("gone document in search results: %v", goneTestHitPaths(hits))
+			for _, gone := range gonePaths {
+				if h.Path == gone {
+					t.Fatalf("gone document in search results: %v", goneTestHitPaths(hits))
+				}
 			}
 		}
 		// Restoring the source brings it back: the omission is a live
 		// stat, not a deletion.
-		must(t, os.WriteFile(gone, []byte("x"), 0o644))
+		must(t, os.WriteFile(gonePaths[0], []byte("x"), 0o644))
 		hits, err = s.Search("zebra", 10)
 		must(t, err)
 		found := false
 		for _, h := range hits {
-			if h.Path == gone {
+			if h.Path == gonePaths[0] {
 				found = true
 			}
 		}
