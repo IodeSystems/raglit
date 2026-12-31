@@ -57,6 +57,19 @@ type Models struct {
 	OCRStrategyName     string
 	OCRStrategyRender   RenderPolicy
 	OCRStrategyResolved bool
+	// Strategy is the full read-policy block the host resolved for this
+	// worker's index (Config.StrategyFor(index)): Descend, Tile, Hint,
+	// budgets, AutoDescend, When clauses and Render — not just the Render
+	// policy OCRStrategyRender carries for the cheap engine. NewWorker
+	// puts it on Worker.Strategy, where the ingest page-read decides
+	// whether a flagged page descends. The zero block is a no-op: no
+	// descent, no tiling, today's single read. StrategyResolved
+	// distinguishes "the host resolved, possibly to the zero block (an
+	// unknown name degrades to zero)" from "the host did not resolve" —
+	// the latter keeps the old behaviour of resolving the project
+	// default from OCRConfig alone.
+	Strategy         StrategyConfig
+	StrategyResolved bool
 	// Fragmenter parameters. Zero → the defaults (ResolveFragParams).
 	FragWindow, FragStride, FragFloor int
 	// CodeCeiling caps a code/section fragment in characters, below the embed
@@ -318,6 +331,17 @@ func (m Models) resolvedOCRStrategy() (string, RenderPolicy) {
 	return m.OCR.Strategy, st.Render
 }
 
+// resolvedStrategy is the full read-policy block NewWorker puts on the
+// Worker: the host's per-index resolution when it made one, else the
+// project default resolved from OCRConfig alone — the same fallback
+// resolvedOCRStrategy keeps for the Render policy.
+func (m Models) resolvedStrategy() StrategyConfig {
+	if m.StrategyResolved {
+		return m.Strategy
+	}
+	return Config{OCR: m.OCR}.StrategyFor("")
+}
+
 // attachStrategyCheapOCR is AttachCheapOCR under a resolved strategy: it
 // records the strategy name on the OCR (so the record step can name it)
 // and attaches with the strategy's Render policy.
@@ -386,6 +410,10 @@ func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 	// The strategy this worker's index resolves to, once: both OCR paths
 	// attach with it, and the pool recipe keys on its name.
 	strategyName, strategyRender := m.resolvedOCRStrategy()
+	// The full block, carried the same way: the page-read consults
+	// Worker.Strategy, so it must be the per-index resolution, not
+	// whatever the project default happened to be.
+	w.Strategy = m.resolvedStrategy()
 	// This worker's per-job token tally (tokentally.go). Set BEFORE the embed
 	// probe and every usageHook/UsageVector below, because those wrap clients
 	// that capture m.OnUsage into a closure at build time: a listener installed

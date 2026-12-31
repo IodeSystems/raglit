@@ -197,6 +197,14 @@ func (f *llmFlags) models(home raglit.Home) raglit.Models {
 		SegmentInputLimitTokens: cfg.SegmentInputLimitTokens,
 		Channels:                f.chans,
 	}
+	// The full strategy block: the project default here. buildWorker
+	// overrides it per index via StrategyFor(store.IndexName()) before
+	// NewWorker runs; with no strategies block this is the zero block,
+	// and ingest is unchanged. Marked resolved so a buildWorker that
+	// cannot reload the config keeps this default instead of dropping
+	// the block.
+	m.Strategy = cfg.StrategyFor("")
+	m.StrategyResolved = true
 	// Off by default: on, code and Markdown are cut at declarations and
 	// headings, and the KindCode pool key changes.
 	if f.codeSegmenter || cfg.CodeSegmenter {

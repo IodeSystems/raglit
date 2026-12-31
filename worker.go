@@ -47,6 +47,15 @@ type Worker struct {
 	// (KindCode, codesegment.go). nil → those files are text, read into
 	// windows as before.
 	Code CodeSegmenter
+	// Strategy is the full read-policy block resolved for this worker's
+	// index (Config.StrategyFor(index), carried through Models by
+	// NewWorker): Descend, Tile, Hint, budgets, AutoDescend and When
+	// clauses. The ingest page-read consults it to decide whether a
+	// low-resolution-flagged page descends through RegionReader instead
+	// of taking one whole-page read. The zero block — no strategies
+	// block in config, the live default — is a no-op: descent happens
+	// only when the block says it should.
+	Strategy StrategyConfig
 	// Frag tunes the deterministic text fragmenter (window/stride/floor) and caps
 	// the fragment ceiling by the embed model's probed input limit. Zero → defaults.
 	Frag FragConfig

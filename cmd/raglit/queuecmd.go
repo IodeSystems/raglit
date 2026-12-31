@@ -88,8 +88,15 @@ func buildWorker(store *raglit.Store, lf *llmFlags, home raglit.Home, pool *ragl
 			} else {
 				m.OCRStrategyName = cfg.OCR.Strategy
 			}
-			m.OCRStrategyRender = cfg.StrategyFor(store.IndexName()).Render
+			// One resolution for the whole block: Render (for the cheap
+			// engine) and Strategy (for the page-read's descent/tiling
+			// decision) are the same StrategyFor call, so they can
+			// never name different strategies.
+			st := cfg.StrategyFor(store.IndexName())
+			m.OCRStrategyRender = st.Render
 			m.OCRStrategyResolved = true
+			m.Strategy = st
+			m.StrategyResolved = true
 		}
 	}
 	w := raglit.NewWorker(store, m, pool)
