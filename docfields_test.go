@@ -127,6 +127,107 @@ func TestExtractFields_RefusesTheSchemaEchoedBack(t *testing.T) {
 	}
 }
 
+// fieldsSequenceChatter answers each call with the next reply in order,
+// then repeats the last one, recording every prompt it was sent.
+type fieldsSequenceChatter struct {
+	mu      sync.Mutex
+	calls   int
+	prompts []string
+	replies []string
+}
+
+func (c *fieldsSequenceChatter) ChatStream(_ context.Context, msgs []llm.Message, _ []llm.ToolDef,
+	_ *llm.ChatOpts) (<-chan llm.StreamChunk, error) {
+	c.mu.Lock()
+	c.calls++
+	for _, m := range msgs {
+		// Retry messages are carried in Content, not Parts.
+		if m.Content != "" {
+			c.prompts = append(c.prompts, m.Content)
+		}
+		for _, p := range m.Parts {
+			c.prompts = append(c.prompts, p.Text)
+		}
+	}
+	idx := c.calls - 1
+	if idx >= len(c.replies) {
+		idx = len(c.replies) - 1
+	}
+	reply := c.replies[idx]
+	c.mu.Unlock()
+	return streamReply(reply), nil
+}
+
+func TestExtractFields_ArrayMemberFailureRepromptsThenAcceptsCorrected(t *testing.T) {
+	schema := `{"type":"object","properties":{` +
+		`"observations":{"type":"array","items":{"type":"object","required":["text","score"],` +
+		`"properties":{"text":{"type":"string"},"score":{"type":"number"}}}}},` +
+		`"required":["observations"]}`
+	bad := `{"observations":[{"text":"ok","score":1},{"text":42,"score":2}]}`
+	good := `{"observations":[{"text":"ok","score":1},{"text":"fixed","score":2}]}`
+
+	s := storeWithDocs(t, 2)
+	ctx := context.Background()
+	if err := s.SetDocType(DocType{
+		Name:        "inspection",
+		Description: "an inspection report",
+		Prompt:      "Read the observations in order.",
+		Schema:      json.RawMessage(schema),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resolvedAs(t, s, "/corpus/scan_000.pdf", "inspection")
+	resolvedAs(t, s, "/corpus/scan_001.pdf", "inspection")
+
+	// A member that breaks its items schema passes the top-level validator
+	// (it never descends into arrays) but must be rejected at accept, so the
+	// model is re-prompted naming the field and index, and the corrected
+	// answer is accepted on the second call.
+	c := &fieldsSequenceChatter{replies: []string{bad, good}}
+	s.SetIdentifier(NewIdentifier(c, "m"))
+	got, err := s.ExtractFields(ctx, "/corpus/scan_000.pdf", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.calls != 2 {
+		t.Errorf("calls = %d, want 2 (malformed, then corrected)", c.calls)
+	}
+	if !strings.Contains(string(got.Fields), `"fixed"`) {
+		t.Errorf("stored fields = %s, want the corrected answer", got.Fields)
+	}
+	var sent strings.Builder
+	for _, p := range c.prompts {
+		sent.WriteString(p)
+		sent.WriteString("\n")
+	}
+	if !strings.Contains(sent.String(), "observations[1].text") {
+		t.Errorf("re-prompt did not name the field and member index:\n%s", sent.String())
+	}
+	if !strings.Contains(sent.String(), "expected string, got number") {
+		t.Errorf("re-prompt did not say what the member should be:\n%s", sent.String())
+	}
+
+	// Persistently malformed: every retry fails, the call errors, and
+	// nothing is stored for the document.
+	c2 := &fieldsChatter{reply: bad}
+	s.SetIdentifier(NewIdentifier(c2, "m"))
+	if _, err := s.ExtractFields(ctx, "/corpus/scan_001.pdf", false); err == nil {
+		t.Fatal("persistently malformed array was accepted")
+	} else if !strings.Contains(err.Error(), "observations[1].text") {
+		t.Errorf("error does not name the field and index: %v", err)
+	}
+	if c2.calls < 2 {
+		t.Errorf("persistently malformed array was not re-prompted: %d call(s)", c2.calls)
+	}
+	stored, err := s.DocumentFields("/corpus/scan_001.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored.Empty() {
+		t.Errorf("persistently malformed array was stored: %+v", stored)
+	}
+}
+
 func TestRecordFields_APersonsExtractionIsNeverRegenerated(t *testing.T) {
 	s := storeWithDocs(t, 1)
 	ctx := context.Background()

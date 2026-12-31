@@ -346,6 +346,12 @@ func (id *Identifier) ExtractFields(ctx context.Context, text string, t DocType,
 		if _, echoed := probe["properties"]; echoed {
 			return fmt.Errorf("that is the schema, not its values — emit the fields as read from the document")
 		}
+		// The validator above never descends into arrays, so a member that
+		// breaks its items schema would be stored unchecked. Reject it here,
+		// with the field and index named, and the fix loop re-prompts.
+		if err := validateArrayItems(t.Schema, []byte(js)); err != nil {
+			return err
+		}
 		out = DocFields{Type: t.Name, Fields: json.RawMessage(js)}
 		return nil
 	})
