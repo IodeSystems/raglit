@@ -789,7 +789,7 @@ func (w *Worker) extractAttachments(url, srcPath string, sl *StageLog) {
 		sl.Fail("attachments", "email", err)
 	case n > 0:
 		sl.Done("attachments", "email", fmt.Sprintf("%d file(s) → %s/", n, filepath.Base(dir)))
-		w.recordExtractedSeenIn(url, corpus, files, sl)
+		w.recordExtractedSeenIn(corpus, files, sl)
 	default:
 		sl.Skip("attachments", "no attachments in this archive")
 	}
@@ -802,7 +802,7 @@ func (w *Worker) extractAttachments(url, srcPath string, sl *StageLog) {
 // still succeeds. A pair that already has a ruling in either direction is
 // left alone: a person's ruling (or an earlier machine one) is not
 // overwritten by re-running ingest.
-func (w *Worker) recordExtractedSeenIn(url, corpus string, files []ExtractedFile, sl *StageLog) {
+func (w *Worker) recordExtractedSeenIn(corpus string, files []ExtractedFile, sl *StageLog) {
 	js := w.Judgements
 	var owned *JudgementStore
 	if js == nil {
@@ -823,10 +823,10 @@ func (w *Worker) recordExtractedSeenIn(url, corpus string, files []ExtractedFile
 		}
 	}()
 	for _, f := range files {
-		if f.Path == "" || f.Path == url || f.Path == corpus {
+		if f.Path == "" || f.Path == corpus {
 			continue
 		}
-		if _, ok, err := js.Relation(f.Path, url); err != nil {
+		if _, ok, err := js.Relation(f.Path, corpus); err != nil {
 			sl.Record("seen-in", "email", "warn", fmt.Sprintf("%s: %v", f.File, err))
 			continue
 		} else if ok {
@@ -837,7 +837,7 @@ func (w *Worker) recordExtractedSeenIn(url, corpus string, files []ExtractedFile
 			pages[i] = fmt.Sprintf("p. %d", p)
 		}
 		if err := js.PutRelation(Mark{
-			A: f.Path, B: url, Kind: MarkSeenIn, By: "raglit",
+			A: f.Path, B: corpus, Kind: MarkSeenIn, By: "raglit",
 			Note: fmt.Sprintf("extracted from %s, message %s", filepath.Base(corpus), strings.Join(pages, ", ")),
 		}); err != nil {
 			sl.Record("seen-in", "email", "warn", fmt.Sprintf("%s: %v", f.File, err))

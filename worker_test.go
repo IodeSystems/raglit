@@ -543,9 +543,25 @@ func TestExtractAttachmentsRecordsSeenInForEachAttachment(t *testing.T) {
 		}
 		return out
 	}
+	mustRelationsFor := func(t *testing.T, js *JudgementStore, doc string) []Mark {
+		t.Helper()
+		rels, err := js.RelationsFor(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rels
+	}
+	mustDirectionalFor := func(t *testing.T, js *JudgementStore, doc string) []DirectionalRelation {
+		t.Helper()
+		rels, err := js.DirectionalRelationsFor(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rels
+	}
 
 	t.Run("records each extracted attachment", func(t *testing.T) {
-		arc, s, url, js := setup(t)
+		arc, s, _, js := setup(t)
 		defer s.Close()
 		defer js.Close()
 		if did, err := (&Worker{Store: s, Judgements: js}).ProcessOne(context.Background()); err != nil || !did {
@@ -558,8 +574,8 @@ func TestExtractAttachmentsRecordsSeenInForEachAttachment(t *testing.T) {
 		dest := s.AttachmentDirFor(arc)
 		byFile := map[string]Mark{}
 		for _, m := range got {
-			if m.B != url {
-				t.Errorf("seen-in B = %q, want the archive %q", m.B, url)
+			if m.B != arc {
+				t.Errorf("seen-in B = %q, want the archive path %q", m.B, arc)
 			}
 			if m.By != "raglit" {
 				t.Errorf("seen-in By = %q, want raglit", m.By)
@@ -580,14 +596,38 @@ func TestExtractAttachmentsRecordsSeenInForEachAttachment(t *testing.T) {
 		if !ok || !strings.Contains(plat.Note, "p. 2") {
 			t.Errorf("plat seen-in = %+v, want the nested forward's page 2", plat)
 		}
+		// Consumers key by absolute path: both archive-side lookups must
+		// find the rulings recorded above.
+		for _, m := range got {
+			found := false
+			for _, r := range mustRelationsFor(t, js, arc) {
+				if r.A == m.A && r.B == m.B && r.Kind == MarkSeenIn {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("RelationsFor(%q) does not find seen-in %+v", arc, m)
+			}
+		}
+		dirRels := mustDirectionalFor(t, js, arc)
+		if len(dirRels) != 2 {
+			t.Fatalf("DirectionalRelationsFor(%q) = %+v, want 2 seen-in rulings", arc, dirRels)
+		}
+		for _, r := range dirRels {
+			if r.DocIsA || r.B != arc || r.Kind != MarkSeenIn {
+				t.Errorf("directional ruling for archive = %+v, want B=%q, DocIsA=false, seen-in", r, arc)
+			}
+		}
 	})
 
 	t.Run("leaves an existing ruling alone", func(t *testing.T) {
-		arc, s, url, js := setup(t)
+		arc, s, _, js := setup(t)
 		defer s.Close()
 		defer js.Close()
 		survey := filepath.Join(s.AttachmentDirFor(arc), "p01-01-survey-2019.pdf")
-		if err := js.PutRelation(Mark{A: survey, B: url, Kind: MarkCopy, By: "carl"}); err != nil {
+		// Seeded in path form, as consumers record rulings: B is the
+		// archive's absolute path, not its file:// URL.
+		if err := js.PutRelation(Mark{A: survey, B: arc, Kind: MarkCopy, By: "carl"}); err != nil {
 			t.Fatal(err)
 		}
 		if did, err := (&Worker{Store: s, Judgements: js}).ProcessOne(context.Background()); err != nil || !did {
@@ -596,7 +636,7 @@ func TestExtractAttachmentsRecordsSeenInForEachAttachment(t *testing.T) {
 		if got := seenIn(t, js); len(got) != 1 {
 			t.Errorf("recorded %d seen-in rulings, want only the plat's: %+v", len(got), got)
 		}
-		if m, ok, err := js.Relation(survey, url); err != nil || !ok || m.Kind != MarkCopy || m.By != "carl" {
+		if m, ok, err := js.Relation(survey, arc); err != nil || !ok || m.Kind != MarkCopy || m.By != "carl" {
 			t.Errorf("existing ruling changed: %+v ok=%v err=%v", m, ok, err)
 		}
 	})
@@ -610,6 +650,49 @@ func TestExtractAttachmentsRecordsSeenInForEachAttachment(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(s.AttachmentDirFor(arc), "p01-01-survey-2019.pdf")); err != nil {
 			t.Errorf("extraction skipped with nil Judgements: %v", err)
+		}
+	})
+
+	t.Run("nil judgements falls back to document project", func(t *testing.T) {
+		dir := t.TempDir()
+		proj := filepath.Join(dir, "proj")
+		if err := os.MkdirAll(filepath.Join(proj, ".raglit"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		arc := filepath.Join(proj, "brokerlog.eml")
+		if err := os.WriteFile(arc, []byte(archiveWithAttachments()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s, err := OpenHome(Home(filepath.Join(dir, "home")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		s.SetExtractEmailAttachments(true)
+		if _, err := s.Enqueue("file://"+arc, ""); err != nil {
+			t.Fatal(err)
+		}
+		// No Judgements on the Worker: the ruling must land in the
+		// document's own project trail via ProjectDirForDoc.
+		if did, err := (&Worker{Store: s}).ProcessOne(context.Background()); err != nil || !did {
+			t.Fatalf("ProcessOne: did=%v err=%v", did, err)
+		}
+		js, err := OpenJudgements(AuditPath(proj))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer js.Close()
+		got := seenIn(t, js)
+		if len(got) != 2 {
+			t.Fatalf("project fallback recorded %d seen-in rulings, want 2: %+v", len(got), got)
+		}
+		for _, m := range got {
+			if m.B != arc || m.By != "raglit" {
+				t.Errorf("fallback seen-in = %+v, want B=%q By=raglit", m, arc)
+			}
+		}
+		if rels := mustRelationsFor(t, js, arc); len(rels) != 2 {
+			t.Errorf("RelationsFor(%q) = %+v, want 2 rulings", arc, rels)
 		}
 	})
 }
