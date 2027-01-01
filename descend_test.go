@@ -166,3 +166,50 @@ func TestDescendTriggerIsPixelTestOnly(t *testing.T) {
 		t.Errorf("a page with no dpi must fall back to the single read, got %d calls", cUnknown.calls)
 	}
 }
+
+// The pipeline ingest path (Store.ocrPageCached) must descend a flagged
+// page even when the cache already holds a whole-page reading for it:
+// descent is decided before the cache is consulted, so a cached single
+// read cannot silently undo it. A cache-first ordering would return the
+// seeded reading with cached=true and no model calls at all.
+func TestDescendOcrPageCachedDescendsOverCache(t *testing.T) {
+	t.Parallel()
+	s := testStore(t)
+	img := flaggedPage(t)
+	s.putPageOCR(pageImageSHA(img.Data), "vision", "SEEDED WHOLE-PAGE READING", 1)
+	if seeded, _, ok := s.cachedPageOCR(pageImageSHA(img.Data)); !ok || seeded != "SEEDED WHOLE-PAGE READING" {
+		t.Fatalf("seed did not land in the cache: ok=%v text=%q", ok, seeded)
+	}
+
+	c := &descendChatter{}
+	o := descendOCR(c, StrategyConfig{AutoDescend: true, Descend: 2, Tile: true})
+	text, engine, cached, err := s.ocrPageCached(context.Background(), o, img, flaggedDPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cached {
+		t.Errorf("flagged page returned the cached whole-page reading; descent must run before the cache")
+	}
+	if engine != "vision" {
+		t.Errorf("engine = %q, want vision", engine)
+	}
+	if c.calls < 4 {
+		t.Fatalf("flagged page over a seeded cache must descend and tile, got %d call(s)", c.calls)
+	}
+	if strings.Contains(text, "SEEDED WHOLE-PAGE READING") {
+		t.Errorf("page text is the seeded whole-page reading, not a descent: %q", text)
+	}
+	fragments := 0
+	for i := 2; i <= c.calls; i++ {
+		if strings.Contains(text, fmt.Sprintf("TILE FRAGMENT %d", i)) {
+			fragments++
+		}
+	}
+	if fragments < 3 {
+		t.Errorf("want at least 3 tile fragments in the page text, got %d (calls=%d): %q",
+			fragments, c.calls, text)
+	}
+	if !strings.Contains(text, "ROOT OVERVIEW") {
+		t.Errorf("page text lost the root reading: %q", text)
+	}
+}
