@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/iodesystems/raglit/internal/testlong"
 )
 
 // reconcileIngest enqueues url and processes it, returning the finished job.
@@ -336,7 +338,13 @@ func TestReconcile_RepointedRunIsNoWorseThanSameContentReingest(t *testing.T) {
 // before, and a failure on a LIVE path stays an ordinary failure (not
 // reconciled, not source-deleted).
 func TestReconcile_HappyPathUntouched(t *testing.T) {
+	// Three live-path ingest subtests over SQLite are slow under
+	// parallel landing load even though they are fast idle.
+	p := testlong.Declare(t, "three live-path ingest subtests over SQLite under parallel landing load", "subtests")
+	p.Total(3)
+
 	t.Run("live_path_ingests_normally", func(t *testing.T) {
+		defer p.Step(1)
 		dir := t.TempDir()
 		src := filepath.Join(dir, "live.md")
 		if err := os.WriteFile(src, []byte("alpha bravo\n\ncharlie delta"), 0o644); err != nil {
@@ -359,6 +367,7 @@ func TestReconcile_HappyPathUntouched(t *testing.T) {
 	})
 
 	t.Run("live_path_fetch_failure_stays_an_ordinary_failure", func(t *testing.T) {
+		defer p.Step(1)
 		dir := t.TempDir()
 		src := filepath.Join(dir, "live.md")
 		if err := os.WriteFile(src, []byte("alpha bravo"), 0o644); err != nil {
@@ -382,6 +391,7 @@ func TestReconcile_HappyPathUntouched(t *testing.T) {
 	})
 
 	t.Run("never_ingested_missing_path_is_ordinary_fetch_failure", func(t *testing.T) {
+		defer p.Step(1)
 		s := testStore(t)
 		w := &Worker{Store: s}
 		j := reconcileIngest(t, s, w, "file:///does/not/exist.md", "")

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/iodesystems/raglit/internal/testlong"
 )
 
 func openScopedIndex(t *testing.T, root, name string) *Store {
@@ -75,6 +77,11 @@ func TestPool_CrossIndexReuse(t *testing.T) {
 }
 
 func TestPool_GCEvictsLRU(t *testing.T) {
+	// Pool Put/Get/GC over SQLite is slow under parallel landing load
+	// even though it is fast idle.
+	p := testlong.Declare(t, "pool Put/Get/GC over SQLite under parallel landing load", "phases")
+	p.Total(6)
+
 	root := t.TempDir()
 	pool, err := OpenPool(root)
 	if err != nil {
@@ -90,20 +97,24 @@ func TestPool_GCEvictsLRU(t *testing.T) {
 	if st, _ := pool.Stats(); st.Entries != 3 {
 		t.Fatalf("entries = %d, want 3", st.Entries)
 	}
+	p.Step(1)
 	// Bump f3 and f1 to most-recently-used; f2 is now the LRU.
 	pool.Get("recipe", "f3")
 	pool.Get("recipe", "f1")
+	p.Step(1)
 
 	// Nothing to do when both budgets are disabled.
 	if n, _ := pool.GC(GCPolicy{}); n != 0 {
 		t.Fatalf("GC(0,0) evicted %d, want 0", n)
 	}
+	p.Step(1)
 	// Cap at 2 → evict the single LRU entry (f2).
 	n, err := pool.GC(GCPolicy{MaxEntries: 2})
 	must(t, err)
 	if n != 1 {
 		t.Fatalf("GC evicted %d, want 1", n)
 	}
+	p.Step(1)
 	if _, ok, _ := pool.Get("recipe", "f2"); ok {
 		t.Fatal("f2 (LRU) should have been evicted")
 	}
@@ -112,9 +123,11 @@ func TestPool_GCEvictsLRU(t *testing.T) {
 			t.Fatalf("%s should have survived GC", keep)
 		}
 	}
+	p.Step(1)
 	if st, _ := pool.Stats(); st.Entries != 2 {
 		t.Fatalf("entries after GC = %d, want 2", st.Entries)
 	}
+	p.Step(1)
 }
 
 func TestPool_GCByteBudget(t *testing.T) {
