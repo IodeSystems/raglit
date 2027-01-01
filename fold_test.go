@@ -5,13 +5,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/iodesystems/raglit/internal/testlong"
 )
 
 func TestFoldProject_PublicOnlyDedupedWithProvenance(t *testing.T) {
-	p := testlong.Declare(t, "registers two projects, uploads through ingest workers, and folds public layers with provenance checks", "phases")
-	p.Total(4)
 	reg := aclRegistry(t)
 	ctx := context.Background()
 	a, err := reg.RegisterProject(as("alice"), "proj", "")
@@ -65,7 +61,6 @@ func TestFoldProject_PublicOnlyDedupedWithProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p.Step(1)
 	if _, err := reg.FoldProject(as("bob"), "proj", false); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("bob folding a base he does not own: err=%v", err)
 	}
@@ -86,7 +81,6 @@ func TestFoldProject_PublicOnlyDedupedWithProvenance(t *testing.T) {
 		t.Fatal("a dry run wrote to the base")
 	}
 
-	p.Step(1)
 	rep, err := reg.FoldProject(as("maint"), "proj", false)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +96,6 @@ func TestFoldProject_PublicOnlyDedupedWithProvenance(t *testing.T) {
 	if len(again.Folded) != 0 || again.Settled != 1 {
 		t.Fatalf("second run should fold nothing and settle one: %+v", again)
 	}
-	p.Step(1)
 	notes, err := base.Notes(rep.Folded[0].BasePath)
 	if err != nil {
 		t.Fatal(err)
@@ -118,5 +111,4 @@ func TestFoldProject_PublicOnlyDedupedWithProvenance(t *testing.T) {
 	if h, _ := base.Search("private plan", 5); len(h) != 0 {
 		t.Fatal("private content reached the base")
 	}
-	p.Step(1)
 }
