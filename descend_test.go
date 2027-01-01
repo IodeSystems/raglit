@@ -214,6 +214,99 @@ func TestDescendOcrPageCachedDescendsOverCache(t *testing.T) {
 	}
 }
 
+// The loop, not just the function: ingestUnits must carry a flagged page's
+// dpi and the OCR strategy through to ocrPageCached, so a seeded whole-page
+// reading in the page cache cannot short-circuit descent at the loop either.
+// A cache-first regression — or a loop that drops dpi/strategy before the
+// call — would pass TestDescendOcrPageCachedDescendsOverCache and still
+// index the seeded single read here. A nil segmenter takes the deterministic
+// overlap fragmenter, so no segmenter chatter is needed.
+func TestDescendIngestUnitsDescendsOverSeededCache(t *testing.T) {
+	t.Parallel()
+	s := testStore(t)
+	img := flaggedPage(t)
+	s.putPageOCR(pageImageSHA(img.Data), "vision", "SEEDED WHOLE-PAGE READING", 1)
+	if seeded, _, ok := s.cachedPageOCR(pageImageSHA(img.Data)); !ok || seeded != "SEEDED WHOLE-PAGE READING" {
+		t.Fatalf("seed did not land in the cache: ok=%v text=%q", ok, seeded)
+	}
+
+	c := &descendChatter{}
+	docPath := "flagged.pdf"
+	n, _, err := s.ingestUnits(context.Background(), nil,
+		descendOCR(c, StrategyConfig{AutoDescend: true, Descend: 2, Tile: true}),
+		docPath, "Flagged",
+		[]ingestUnit{{page: 1, mime: "image/png", data: img.Data, dpi: flaggedDPI}},
+		FragConfig{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Fatal("ingest committed no fragments")
+	}
+	if c.calls < 4 {
+		t.Fatalf("flagged page through ingestUnits over a seeded cache must descend and tile, got %d call(s)", c.calls)
+	}
+
+	// What landed in the index, read back from the committed fragments (the
+	// identity fragment is generated downstream and is not ingest's text).
+	rows, err := s.db.Query(`SELECT f.text FROM fragments f JOIN documents d ON d.id = f.doc_id
+		WHERE d.path = ? AND f.origin <> 'identity' ORDER BY f.page, f.ord`, docPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var indexed strings.Builder
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		indexed.WriteString(text)
+		indexed.WriteString("\n")
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	got := indexed.String()
+	if !strings.Contains(got, "ROOT OVERVIEW") {
+		t.Errorf("indexed text lost the root reading: %q", got)
+	}
+	fragments := 0
+	for i := 2; i <= c.calls; i++ {
+		if strings.Contains(got, fmt.Sprintf("TILE FRAGMENT %d", i)) {
+			fragments++
+		}
+	}
+	if fragments < 3 {
+		t.Errorf("want at least 3 tile fragments in the indexed text, got %d (calls=%d): %q",
+			fragments, c.calls, got)
+	}
+	if strings.Contains(got, "SEEDED WHOLE-PAGE READING") {
+		t.Errorf("indexed text is the seeded whole-page reading, not a descent: %q", got)
+	}
+
+	// The FTS index must answer for the fragments too, not only the row scan.
+	hits, err := s.Search("TILE FRAGMENT", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, h := range hits {
+		if h.Path == docPath && strings.Contains(h.Text, "TILE FRAGMENT") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Search did not return a tile fragment from %s: %+v", docPath, hits)
+	}
+	if seededHits, err := s.Search("SEEDED", 10); err != nil {
+		t.Fatal(err)
+	} else if len(seededHits) != 0 {
+		t.Errorf("Search returned the seeded whole-page reading: %+v", seededHits)
+	}
+}
+
 // An unflagged page must be indistinguishable from the read that predates
 // descent: same single model call, same engine, byte-for-byte the same text
 // PageWithEngine returns. Any descent machinery that fires, transforms, or
