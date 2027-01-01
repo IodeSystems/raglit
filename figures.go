@@ -229,6 +229,130 @@ func (s *Store) SearchFiguresByImage(ctx context.Context, mime string, data []by
 	return s.figuresOverlay(qv, "", limit, true, spaces)
 }
 
+// SearchFiguresFusedPath ranks figures by Reciprocal Rank Fusion of the text
+// tower and the image tower, for an UNALIGNED image embedder (Aligned() ==
+// false). The text side ranks space 'text'/'image-aligned' vectors by the text
+// query; the image side ranks space 'image' vectors by the query image, in a
+// space a text query cannot reach. Neither ranking alone sees the other's
+// vectors, so a figure strong on only one tower can be beaten by one that is
+// decent on both. Both sides honor pathPrefix; the pool is over-fetched
+// (limit*4) before fusion, as in HybridSearchFiltered.
+//
+// With an aligned image embedder — or none — there is nothing to fuse: image
+// vectors are already text-query-comparable, and SearchFiguresPath reads them.
+// This delegates to it untouched, so the shipped default's ranking, scores,
+// and embedder calls are exactly as before and no image-query path activates.
+func (s *Store) SearchFiguresFusedPath(ctx context.Context, query, mime string, imageData []byte, pathPrefix string, limit int) ([]FigureHit, error) {
+	if strings.TrimSpace(query) == "" || len(imageData) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if s.imageEmbedder == nil || s.imageEmbedder.Aligned() {
+		return s.SearchFiguresPath(ctx, query, pathPrefix, limit)
+	}
+	emb := s.textEmbedder()
+	if emb == nil {
+		return nil, fmt.Errorf("raglit: SearchFiguresFusedPath needs an embedder (SetEmbedder)")
+	}
+	pool := limit * 4
+	tqv, err := emb.EmbedQuery(s.withActivity(ctx), query)
+	if err != nil {
+		return nil, err
+	}
+	textHits, err := s.figuresOverlay(tqv, pathPrefix, pool, true, []string{spaceText, spaceImageAligned})
+	if err != nil {
+		return nil, err
+	}
+	iqv, err := s.imageEmbedder.EmbedImage(s.withActivity(ctx), mime, imageData)
+	if err != nil {
+		return nil, err
+	}
+	if len(iqv) == 0 {
+		return nil, fmt.Errorf("raglit: SearchFiguresFusedPath: image embedder returned no vector")
+	}
+	imageHits, err := s.figuresOverlay(iqv, pathPrefix, pool, true, []string{spaceImage})
+	if err != nil {
+		return nil, err
+	}
+	return fuseFigureRRF(textHits, imageHits, limit), nil
+}
+
+// fuseFigureRRF is Reciprocal Rank Fusion of a text-tower and an image-tower
+// figure ranking: a figure's score is the sum over each ranked list of
+// 1/(rrfK + rank). It mirrors fuseRRF, including its per-document pass, which
+// is load-bearing here: media_vectors holds ONE vector per figure, so the two
+// towers rank disjoint figure sets and per-figure fusion alone can never give
+// any figure both signals. A document therefore also scores by its best rank
+// in each list, and its lead figure carries that document score (its other
+// figures keep their own single-list scores, never higher). A document found
+// by both towers outranks one found top by only one.
+func fuseFigureRRF(text, image []FigureHit, limit int) []FigureHit {
+	if limit <= 0 {
+		limit = 10
+	}
+	const rrfK = 60.0
+	type key struct {
+		path string
+		id   int64
+	}
+	fused := map[key]*FigureHit{}
+	score := map[key]float64{}
+	add := func(list []FigureHit) {
+		for rank, h := range list {
+			k := key{h.Path, h.MediaID}
+			if _, ok := fused[k]; !ok {
+				hc := h
+				fused[k] = &hc
+			}
+			score[k] += 1.0 / (rrfK + float64(rank))
+		}
+	}
+	add(text)
+	add(image)
+	if len(fused) == 0 {
+		return nil
+	}
+	docScore := map[string]float64{}
+	for _, list := range [][]FigureHit{text, image} {
+		best := map[string]bool{}
+		for rank, h := range list {
+			if !best[h.Path] {
+				best[h.Path] = true
+				docScore[h.Path] += 1.0 / (rrfK + float64(rank))
+			}
+		}
+	}
+	lead := map[string]key{}
+	for k := range fused {
+		if l, ok := lead[k.path]; !ok || score[k] > score[l] || (score[k] == score[l] && k.id < l.id) {
+			lead[k.path] = k
+		}
+	}
+	out := make([]FigureHit, 0, len(fused))
+	for k, h := range fused {
+		h.Score = score[k]
+		if lead[k.path] == k {
+			h.Score = docScore[k.path]
+		}
+		out = append(out, *h)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		if out[i].Path != out[j].Path {
+			return out[i].Path < out[j].Path
+		}
+		return out[i].MediaID < out[j].MediaID
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
 // SearchFiguresOwnLayer is SearchFiguresPath over this layer's own documents
 // only — for sibling fan-out, where the caller's layer already covers the parent.
 func (s *Store) SearchFiguresOwnLayer(ctx context.Context, query, pathPrefix string, limit int) ([]FigureHit, error) {

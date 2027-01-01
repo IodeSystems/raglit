@@ -2,6 +2,7 @@ package raglit
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -252,5 +253,130 @@ func TestSearchFiguresByImage_OverlayReadsParentImageSpace(t *testing.T) {
 	}
 	if ie.called != 1 {
 		t.Fatalf("empty data called the embedder: %d calls, want still 1", ie.called)
+	}
+}
+
+// TestSearchFiguresFusedPath_CombinesBothTowers: with an unaligned image
+// tower, the text ranking (b.pdf top, a.pdf second) and the image ranking
+// (a.pdf top, c.pdf second) are disjoint figure sets. Fusion must put a.pdf
+// first — it is the only document both towers find — with a score that is the
+// SUM of its two RRF terms, beating either tower's top hit alone.
+func TestSearchFiguresFusedPath_CombinesBothTowers(t *testing.T) {
+	s := openMem(t)
+	tv := &fakeVecClient{}
+	s.SetEmbedder(NewEmbedder(tv, "fake"))
+	ie := &stubImageEmbedder{aligned: false} // returns [1,0,0]
+	s.SetImageEmbedder(ie)
+	ctx := context.Background()
+	for _, p := range []string{"a.pdf", "b.pdf", "c.pdf"} {
+		if _, err := s.db.Exec(`INSERT INTO documents(path,title,added_at) VALUES(?,?,1)`, p, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert := func(docID int64, page int, space string, vec []float32) {
+		res, err := s.db.Exec(`INSERT INTO media(doc_id,page,ord,kind,description,image_path) VALUES(?,?,?,'figure','a chart','')`, docID, page, page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mid, _ := res.LastInsertId()
+		if _, err := s.db.Exec(`INSERT INTO media_vectors(media_id,dim,vec,space) VALUES(?,3,?,?)`, mid, encodeVec(vec), space); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Text query "billing invoice" embeds to [0,0,1] (fakeVecClient).
+	insert(2, 1, spaceText, []float32{0, 0, 1})  // b: text rank 0 (score 1)
+	insert(1, 1, spaceText, []float32{1, 0, 0})  // a: text rank 1 (score 0)
+	insert(1, 2, spaceImage, []float32{1, 0, 0}) // a: image rank 0 (stub vector)
+	insert(3, 1, spaceImage, []float32{0, 1, 0}) // c: image rank 1 (score 0)
+
+	// Controls: neither tower alone puts a.pdf first on both signals.
+	if figs, err := s.SearchFigures(ctx, "billing invoice", 10); err != nil || len(figs) != 2 || figs[0].Path != "b.pdf" {
+		t.Fatalf("text-only control = %+v (err %v), want b.pdf first", figs, err)
+	}
+	if figs, err := s.SearchFiguresByImage(ctx, "image/png", []byte("PNGDATA"), 10); err != nil || len(figs) != 2 || figs[0].Path != "a.pdf" {
+		t.Fatalf("image-only control = %+v (err %v), want a.pdf first", figs, err)
+	}
+	textCalls, imageCalls := tv.calls, ie.called
+
+	figs, err := s.SearchFiguresFusedPath(ctx, "billing invoice", "image/png", []byte("PNGDATA"), "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(figs) != 4 {
+		t.Fatalf("fused = %+v, want all 4 figures", figs)
+	}
+	if figs[0].Path != "a.pdf" {
+		t.Fatalf("fused top = %+v, want a.pdf (the only document both towers find)", figs[0])
+	}
+	want := 1.0/60.0 + 1.0/61.0 // image rank 0 + text rank 1
+	if math.Abs(figs[0].Score-want) > 1e-9 {
+		t.Fatalf("fused top score = %v, want %v (sum of both towers' RRF terms)", figs[0].Score, want)
+	}
+	if figs[0].Score <= 1.0/60.0 {
+		t.Fatalf("fused top score %v does not exceed a single tower's top term 1/60", figs[0].Score)
+	}
+	if figs[1].Path != "b.pdf" {
+		t.Fatalf("fused second = %+v, want b.pdf", figs[1])
+	}
+	if tv.calls != textCalls+1 || ie.called != imageCalls+1 {
+		t.Fatalf("fused called text %d (was %d) and image %d (was %d), want one each", tv.calls, textCalls, ie.called, imageCalls)
+	}
+	// Absence: an empty input fuses nothing and embeds nothing.
+	if figs, err := s.SearchFiguresFusedPath(ctx, "billing invoice", "image/png", nil, "", 10); err != nil || figs != nil {
+		t.Fatalf("empty image = %v, %v; want nil, nil", figs, err)
+	}
+	if figs, err := s.SearchFiguresFusedPath(ctx, "", "image/png", []byte("PNGDATA"), "", 10); err != nil || figs != nil {
+		t.Fatalf("empty query = %v, %v; want nil, nil", figs, err)
+	}
+	if tv.calls != textCalls+1 || ie.called != imageCalls+1 {
+		t.Fatalf("empty inputs called an embedder: text %d, image %d", tv.calls, ie.called)
+	}
+}
+
+// TestSearchFigures_AlignedDefaultUnchanged: with the shipped aligned
+// embedder, the fused entry point must be the plain text path — same hits,
+// same order, same cosine scores, the dormant space='image' figure still
+// absent, and the image embedder never called.
+func TestSearchFigures_AlignedDefaultUnchanged(t *testing.T) {
+	s := openMem(t)
+	tv := &fakeVecClient{}
+	s.SetEmbedder(NewEmbedder(tv, "fake"))
+	ie := &stubImageEmbedder{aligned: true}
+	s.SetImageEmbedder(ie)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`INSERT INTO documents(path,title,added_at) VALUES('d.pdf','D',1)`); err != nil {
+		t.Fatal(err)
+	}
+	billing := []float32{0, 0, 1} // fakeVecClient's vector for "billing invoice"
+	insertFigureVec(t, s, 1, spaceImageAligned, billing)
+	insertFigureVec(t, s, 2, spaceImage, billing) // dormant under an aligned tower
+	insertFigureVec(t, s, 3, spaceText, billing)
+
+	baseline, err := s.SearchFigures(ctx, "billing invoice", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(baseline) != 2 {
+		t.Fatalf("baseline = %+v, want 2 hits (aligned + text; space='image' absent)", baseline)
+	}
+	calls := tv.calls
+
+	figs, err := s.SearchFiguresFusedPath(ctx, "billing invoice", "image/png", []byte("PNGDATA"), "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ie.called != 0 {
+		t.Fatalf("aligned fused path called the image embedder %d times, want 0", ie.called)
+	}
+	if len(figs) != len(baseline) {
+		t.Fatalf("fused = %+v, want baseline %+v", figs, baseline)
+	}
+	for i := range baseline {
+		if figs[i] != baseline[i] {
+			t.Fatalf("fused hit %d = %+v, want identical to baseline %+v", i, figs[i], baseline[i])
+		}
+	}
+	if tv.calls != calls+1 {
+		t.Fatalf("fused called the text embedder %d times (was %d), want exactly one", tv.calls, calls)
 	}
 }
