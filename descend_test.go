@@ -59,7 +59,7 @@ func letterPage(t *testing.T) PageImage {
 	return PageImage{Page: 1, Mime: "image/png", Data: pngOf(t, 1700, 2200)}
 }
 
-func descendOCR(c *descendChatter, st StrategyConfig) *OCR {
+func descendOCR(c Chatter, st StrategyConfig) *OCR {
 	o := NewOCR(c)
 	o.ReadStrategy = st
 	return o
@@ -212,4 +212,332 @@ func TestDescendOcrPageCachedDescendsOverCache(t *testing.T) {
 	if !strings.Contains(text, "ROOT OVERVIEW") {
 		t.Errorf("page text lost the root reading: %q", text)
 	}
+}
+
+// An unflagged page must be indistinguishable from the read that predates
+// descent: same single model call, same engine, byte-for-byte the same text
+// PageWithEngine returns. Any descent machinery that fires, transforms, or
+// re-wraps the reply on this path fails the equality, not just a call count.
+func TestDescendUnflaggedPageTakesSingleRead(t *testing.T) {
+	t.Parallel()
+	strategy := StrategyConfig{
+		AutoDescend: true, Descend: 2, Tile: true, Hint: "monument calls",
+		MaxCalls: 40, MaxChildren: 8, MaxTransforms: 2, MaxEscalations: 4,
+	}
+	c := &descendChatter{propose: true}
+	text, engine, err := descendOCR(c, strategy).PageWithDescent(context.Background(), letterPage(t), 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if engine != "vision" {
+		t.Errorf("engine = %q, want vision", engine)
+	}
+	if c.calls != 1 {
+		t.Fatalf("an unflagged page must take exactly one read, got %d calls", c.calls)
+	}
+	if !strings.Contains(text, "ROOT OVERVIEW") {
+		t.Errorf("single read text = %q", text)
+	}
+	if strings.Contains(text, "TILE FRAGMENT") {
+		t.Errorf("unflagged page produced descent fragments: %q", text)
+	}
+
+	// The control: the pre-descent entry point on a fresh fake.
+	c2 := &descendChatter{propose: true}
+	want, wantEngine, err := descendOCR(c2, strategy).PageWithEngine(context.Background(), letterPage(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2.calls != 1 {
+		t.Fatalf("control PageWithEngine made %d calls, want 1", c2.calls)
+	}
+	if text != want || engine != wantEngine {
+		t.Errorf("unflagged PageWithDescent is not the single read: got (%q, %q), PageWithEngine gave (%q, %q)",
+			text, engine, want, wantEngine)
+	}
+}
+
+// descendProbe records every prompt it is handed and answers by call role:
+// the first non-escalation call is the root, later ones are children, and a
+// prompt forbidding transcription is a turn-3 escalation. It lets a budget
+// test state exactly what the walk asked for and count what it spent.
+type descendProbe struct {
+	calls      int
+	prompts    []string
+	root       string
+	child      func(call int) string
+	escalation string
+}
+
+func (p *descendProbe) ChatStream(_ context.Context, msgs []llm.Message, _ []llm.ToolDef,
+	_ *llm.ChatOpts) (<-chan llm.StreamChunk, error) {
+	p.calls++
+	var b strings.Builder
+	for _, m := range msgs {
+		b.WriteString(m.Content)
+		for _, part := range m.Parts {
+			if part.Type == "" || part.Type == "text" {
+				b.WriteString(part.Text)
+			}
+		}
+	}
+	p.prompts = append(p.prompts, b.String())
+	if strings.Contains(b.String(), "DO NOT TRANSCRIBE") && p.escalation != "" {
+		return streamReply(p.escalation), nil
+	}
+	if p.calls == 1 {
+		return streamReply(p.root), nil
+	}
+	if p.child != nil {
+		return streamReply(p.child(p.calls)), nil
+	}
+	return streamReply(`{"transcription_markdown":"FRAGMENT","description":"FRAGMENT","kind":"text-block"}`), nil
+}
+
+func rootWithProposals(regions string) string {
+	return fmt.Sprintf(`{"transcription_markdown":"ROOT OVERVIEW","description":"ROOT OVERVIEW","kind":"text-block","regions":[%s]}`, regions)
+}
+
+// gridProposals names n distinct side-by-side blocks, each 2.2 x 11 inches
+// on the flagged 27 x 36.7in sheet — comfortably above the default
+// MinRegionIn, and non-overlapping so the duplicate-proposal filter keeps all.
+func gridProposals(n int) string {
+	parts := make([]string, n)
+	for i := range parts {
+		parts[i] = fmt.Sprintf(`{"x":%.2f,"y":0.1,"w":0.08,"h":0.3,"kind":"text-block"}`, float64(i)*0.1)
+	}
+	return strings.Join(parts, ",")
+}
+
+func fragmentReply(call int) string {
+	return fmt.Sprintf(`{"transcription_markdown":"FRAGMENT %d","description":"FRAGMENT %d","kind":"text-block"}`, call, call)
+}
+
+func countEscalationPrompts(p *descendProbe) int {
+	n := 0
+	for _, prompt := range p.prompts {
+		if strings.Contains(prompt, "DO NOT TRANSCRIBE") {
+			n++
+		}
+	}
+	return n
+}
+
+// Every budget from the strategy block must bound the walk through the
+// ingest entry point, zero budgets must fall back to RegionReader defaults,
+// and Hint must reach the reader — including a clause's Hint over the
+// block's. Each subtest drives PageWithDescent on a flagged page whose root
+// asks for more work than the budget allows.
+func TestDescendBudgetsAndHintBoundDescent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("MaxCalls stops descent at the budget", func(t *testing.T) {
+		p := &descendProbe{root: rootWithProposals(gridProposals(8)), child: fragmentReply}
+		o := descendOCR(p, StrategyConfig{
+			AutoDescend: true, Descend: 5, MaxCalls: 3, MaxChildren: 8,
+		})
+		text, _, err := o.PageWithDescent(context.Background(), flaggedPage(t), flaggedDPI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.calls != 3 {
+			t.Errorf("MaxCalls=3 must stop the walk at 3 calls, got %d", p.calls)
+		}
+		if !strings.Contains(text, "ROOT OVERVIEW") || !strings.Contains(text, "FRAGMENT 2") {
+			t.Errorf("budget-truncated transcript lost a read that was spent: %q", text)
+		}
+	})
+
+	t.Run("MaxCalls also bounds the tiled path", func(t *testing.T) {
+		// Tiling bypasses MaxChildren (a partition is not a proposal list),
+		// so MaxCalls is the only budget standing between a tile grid and
+		// the model: it must still stop the walk.
+		p := &descendProbe{root: rootWithProposals(""), child: fragmentReply}
+		o := descendOCR(p, StrategyConfig{
+			AutoDescend: true, Descend: 2, Tile: true, MaxCalls: 3, MaxChildren: 8,
+		})
+		if _, _, err := o.PageWithDescent(context.Background(), flaggedPage(t), flaggedDPI); err != nil {
+			t.Fatal(err)
+		}
+		if p.calls != 3 {
+			t.Errorf("tiled descent with MaxCalls=3 made %d calls, want 3", p.calls)
+		}
+	})
+
+	t.Run("MaxChildren caps children per node", func(t *testing.T) {
+		p := &descendProbe{root: rootWithProposals(gridProposals(10)), child: fragmentReply}
+		o := descendOCR(p, StrategyConfig{
+			AutoDescend: true, Descend: 5, MaxCalls: 40, MaxChildren: 2,
+		})
+		if _, _, err := o.PageWithDescent(context.Background(), flaggedPage(t), flaggedDPI); err != nil {
+			t.Fatal(err)
+		}
+		if p.calls != 3 {
+			t.Errorf("MaxChildren=2 must allow root + 2 children, got %d calls", p.calls)
+		}
+	})
+
+	t.Run("MinRegionIn filters proposals below it", func(t *testing.T) {
+		// A 30-inch floor swallows every 2.2 x 11in proposal: root only.
+		p := &descendProbe{root: rootWithProposals(gridProposals(8)), child: fragmentReply}
+		o := descendOCR(p, StrategyConfig{
+			AutoDescend: true, Descend: 2, MaxCalls: 40, MaxChildren: 8, MinRegionIn: 30,
+		})
+		text, _, err := o.PageWithDescent(context.Background(), flaggedPage(t), flaggedDPI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.calls != 1 {
+			t.Errorf("MinRegionIn=30 must filter every proposal, got %d calls", p.calls)
+		}
+		if strings.Contains(text, "FRAGMENT") {
+			t.Errorf("filtered proposals still landed in the transcript: %q", text)
+		}
+		// Zero falls back to the 1-inch default, which these proposals clear.
+		p2 := &descendProbe{root: rootWithProposals(gridProposals(8)), child: fragmentReply}
+		o2 := descendOCR(p2, StrategyConfig{
+			AutoDescend: true, Descend: 2, MaxCalls: 40, MaxChildren: 8,
+		})
+		if _, _, err := o2.PageWithDescent(context.Background(), flaggedPage(t), flaggedDPI); err != nil {
+			t.Fatal(err)
+		}
+		if p2.calls != 9 {
+			t.Errorf("zero MinRegionIn must use the 1in default and descend, got %d calls", p2.calls)
+		}
+	})
+
+	t.Run("MaxTransforms caps refinements", func(t *testing.T) {
+		transforms := `{"x":0,"y":0,"w":1,"h":1,"rotation":90,"kind":"text-block"},` +
+			`{"x":0,"y":0,"w":1,"h":1,"rotation":180,"kind":"text-block"}`
+		child := func(call int) string {
+			switch call {
+			case 2:
+				return fmt.Sprintf(`{"transcription_markdown":"CHILD SHORT","description":"CHILD SHORT","kind":"text-block","regions":[%s]}`, transforms)
+			case 3:
+				return `{"transcription_markdown":"ALT NINETY A LONGER READING WITH DISTINCT WORDS BEYOND THE CHILD","description":"ALT NINETY","kind":"text-block","regions":[` + transforms + `]}`
+			default:
+				return `{"transcription_markdown":"ALT ONE EIGHTY AN EVEN LONGER READING WITH STILL MORE DISTINCT WORDS BEYOND THE NINETY DEGREE READ","description":"ALT ONE EIGHTY","kind":"text-block","regions":[` + transforms + `]}`
+			}
+		}
+		for _, tc := range []struct {
+			maxTransforms int
+			wantCalls     int
+			wantText      string
+			notText       string
+		}{
+			{1, 3, "ALT NINETY", "ALT ONE EIGHTY"},
+			{2, 4, "ALT ONE EIGHTY", ""},
+			{0, 4, "ALT ONE EIGHTY", ""}, // zero → RegionReader default of 2
+		} {
+			p := &descendProbe{
+				root:  rootWithProposals(`{"x":0.3,"y":0.3,"w":0.2,"h":0.2,"kind":"text-block"}`),
+				child: child,
+			}
+			o := descendOCR(p, StrategyConfig{
+				AutoDescend: true, Descend: 2, MaxCalls: 40, MaxChildren: 8,
+				MaxTransforms: tc.maxTransforms,
+			})
+			text, _, err := o.PageWithDescent(context.Background(), flaggedPage(t), flaggedDPI)
+			if err != nil {
+				t.Fatalf("MaxTransforms=%d: %v", tc.maxTransforms, err)
+			}
+			if p.calls != tc.wantCalls {
+				t.Errorf("MaxTransforms=%d: got %d calls, want %d", tc.maxTransforms, p.calls, tc.wantCalls)
+			}
+			if !strings.Contains(text, tc.wantText) {
+				t.Errorf("MaxTransforms=%d: transcript lost %q: %q", tc.maxTransforms, tc.wantText, text)
+			}
+			if tc.notText != "" && strings.Contains(text, tc.notText) {
+				t.Errorf("MaxTransforms=%d: transcript contains %q past the budget: %q", tc.maxTransforms, tc.notText, text)
+			}
+		}
+	})
+
+	t.Run("MaxEscalations caps turn-3 calls", func(t *testing.T) {
+		for _, tc := range []struct {
+			maxEscalations  int
+			wantEscalations int
+		}{
+			{2, 2},
+			{0, 4}, // zero → RegionReader default of 4
+		} {
+			p := &descendProbe{
+				root: rootWithProposals(gridProposals(8)),
+				child: func(int) string {
+					return `{"transcription_markdown":"CHILD FRAGMENT","description":"cannot read this","kind":"text-block","verdict":"escalate","because":"shows something else"}`
+				},
+				escalation: `{"action":"keep","because":"child stands","description":"parent keeps child"}`,
+			}
+			o := descendOCR(p, StrategyConfig{
+				AutoDescend: true, Descend: 2, MaxCalls: 60, MaxChildren: 8,
+				MaxEscalations: tc.maxEscalations,
+			})
+			if _, _, err := o.PageWithDescent(context.Background(), flaggedPage(t), flaggedDPI); err != nil {
+				t.Fatalf("MaxEscalations=%d: %v", tc.maxEscalations, err)
+			}
+			if got := countEscalationPrompts(p); got != tc.wantEscalations {
+				t.Errorf("MaxEscalations=%d: %d turn-3 calls, want %d", tc.maxEscalations, got, tc.wantEscalations)
+			}
+			if want := 1 + 8 + tc.wantEscalations; p.calls != want {
+				t.Errorf("MaxEscalations=%d: %d total calls, want %d (root + 8 children + escalations)", tc.maxEscalations, p.calls, want)
+			}
+		}
+	})
+
+	t.Run("zero budgets use RegionReader defaults", func(t *testing.T) {
+		// Ten proposals against the default MaxChildren of 8: an unbounded
+		// mapping would read all ten, a zero-as-none mapping would read none.
+		p := &descendProbe{root: rootWithProposals(gridProposals(10)), child: fragmentReply}
+		o := descendOCR(p, StrategyConfig{AutoDescend: true, Descend: 2})
+		if _, _, err := o.PageWithDescent(context.Background(), flaggedPage(t), flaggedDPI); err != nil {
+			t.Fatal(err)
+		}
+		if p.calls != 9 {
+			t.Errorf("zero budgets must fall back to defaults (8 children), got %d calls", p.calls)
+		}
+	})
+
+	t.Run("Hint reaches every prompt and a clause hint wins", func(t *testing.T) {
+		// A page large enough to need two canvases (19M px > the 16,384-token
+		// cap at any dpi), so the root is not FitsWhole and is asked with
+		// PromptRoot — the small flaggedPage fixture fits one canvas and its
+		// root is deliberately asked plain, with no hint block.
+		img := PageImage{Page: 1, Mime: "image/png", Data: pngOf(t, 4400, 4400)}
+		p := &descendProbe{root: rootWithProposals(gridProposals(2)), child: fragmentReply}
+		o := descendOCR(p, StrategyConfig{
+			AutoDescend: true, Descend: 2, Hint: "BLOCK HINT SENTINEL",
+			MaxCalls: 40, MaxChildren: 8,
+			When: []StrategyWhenClause{
+				{LowResolution: true, Policy: StrategyPolicy{
+					Descend: 2, Hint: "CLAUSE HINT SENTINEL",
+				}},
+			},
+		})
+		if _, _, err := o.PageWithDescent(context.Background(), img, 130); err != nil {
+			t.Fatal(err)
+		}
+		if p.calls != 3 {
+			t.Fatalf("want root + 2 children, got %d calls", p.calls)
+		}
+		for i, prompt := range p.prompts {
+			if !strings.Contains(prompt, "CLAUSE HINT SENTINEL") {
+				t.Errorf("prompt %d lost the clause hint:\n%s", i, prompt)
+			}
+			if strings.Contains(prompt, "BLOCK HINT SENTINEL") {
+				t.Errorf("prompt %d carried the block hint over the clause hint", i)
+			}
+		}
+		// No hint configured: no prompt gains the caller-hint block.
+		p2 := &descendProbe{root: rootWithProposals(gridProposals(2)), child: fragmentReply}
+		if _, _, err := descendOCR(p2, StrategyConfig{
+			AutoDescend: true, Descend: 2, MaxCalls: 40, MaxChildren: 8,
+		}).PageWithDescent(context.Background(), img, 130); err != nil {
+			t.Fatal(err)
+		}
+		for i, prompt := range p2.prompts {
+			if strings.Contains(prompt, "WHAT THE CALLER IS LOOKING FOR") {
+				t.Errorf("prompt %d gained a hint block with no Hint configured", i)
+			}
+		}
+	})
 }
