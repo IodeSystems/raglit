@@ -412,8 +412,11 @@ func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 	strategyName, strategyRender := m.resolvedOCRStrategy()
 	// The full block, carried the same way: the page-read consults
 	// Worker.Strategy, so it must be the per-index resolution, not
-	// whatever the project default happened to be.
-	w.Strategy = m.resolvedStrategy()
+	// whatever the project default happened to be. The OCR carries the
+	// same block (ReadStrategy) because the page-read decision point
+	// reaches it through OCR alone.
+	fullStrategy := m.resolvedStrategy()
+	w.Strategy = fullStrategy
 	// This worker's per-job token tally (tokentally.go). Set BEFORE the embed
 	// probe and every usageHook/UsageVector below, because those wrap clients
 	// that capture m.OnUsage into a closure at build time: a listener installed
@@ -527,6 +530,7 @@ func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 		// every prompt that reads it. Read once here rather than per page: it is
 		// a property of the index, and the worker is per-index.
 		w.OCR.Collection = store.IndexHint()
+		w.OCR.ReadStrategy = fullStrategy
 		attachStrategyCheapOCR(w.OCR, m.OCR, strategyName, strategyRender)
 		// Only used when a page escalates to the VLM (llm-seg); text never does.
 		// Its own client, because the segmenter's job is a structured tool call
@@ -548,6 +552,7 @@ func NewWorker(store *Store, m Models, pool *Pool) *Worker {
 		// No vision model (USER 2026-10-22: vision may be unavailable): scans and
 		// images are read by the local engine alone. Without one, they fail as
 		// unreadable, which is what w.OCR == nil already does.
+		ocr.ReadStrategy = fullStrategy
 		w.OCR = ocr
 		cheapEngine = ocr.Cheap.Name()
 		log.Printf("raglit: no vision model — scans and images are read by %s only", cheapEngine)

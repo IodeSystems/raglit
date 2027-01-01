@@ -278,7 +278,7 @@ func (s *Store) ingestUnits(ctx context.Context, sg *Segmenter, ocr *OCR, docPat
 				sl.Fail("ocr", "", fmt.Errorf("page %d is an image but no OCR is configured", u.page))
 				return 0, "", fmt.Errorf("page %d is an image but no OCR is configured", u.page)
 			}
-			t, eng, fromCache, err := s.ocrPageCached(ctx, ocr, PageImage{Page: u.page, Mime: u.mime, Data: u.data})
+			t, eng, fromCache, err := s.ocrPageCached(ctx, ocr, PageImage{Page: u.page, Mime: u.mime, Data: u.data}, u.dpi)
 			if err != nil {
 				// SALVAGE. This used to return and lose the WHOLE document, the
 				// same defect unitsToPageText was fixed for on 2026-08-06 — the
@@ -1387,8 +1387,20 @@ func (s *Store) putPageOCR(sha, engine, text string, now int64) {
 // indistinguishable here from a page whose OCR returned nothing because the
 // upstream was unwell, and caching the second one would make a transient failure
 // permanent.
-func (s *Store) ocrPageCached(ctx context.Context, ocr *OCR, img PageImage) (text, engine string, cached bool, err error) {
+func (s *Store) ocrPageCached(ctx context.Context, ocr *OCR, img PageImage, dpi int) (text, engine string, cached bool, err error) {
 	sha := pageImageSHA(img.Data)
+	// A flagged page descends instead of taking the cached single read:
+	// the cache holds whole-page readings, and replaying one would
+	// silently undo the descent. The decision is pixel arithmetic only,
+	// so an unflagged page pays one decode and falls through unchanged.
+	if text, descended, derr := ocr.descendPage(ctx, img, dpi); derr != nil {
+		return "", "vision", false, derr
+	} else if descended {
+		if strings.TrimSpace(text) != "" {
+			s.putPageOCR(sha, "vision", text, time.Now().Unix())
+		}
+		return text, "vision", false, nil
+	}
 	if t, e, ok := s.cachedPageOCR(sha); ok {
 		return t, e, true, nil
 	}

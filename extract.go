@@ -710,8 +710,8 @@ func unitsToPageText(ctx context.Context, units []ingestUnit, ocr *OCR) ([]PageT
 		if ocr == nil {
 			return nil, fmt.Errorf("page %d is a scanned image but no OCR/vision model is configured", u.page)
 		}
-		text, engine, err := ocr.PageWithEngine(ctx, PageImage{Page: u.page, Mime: u.mime, Data: u.data,
-			HasEmbeddedImage: u.hasEmbeddedImage})
+		text, engine, err := ocr.PageWithDescent(ctx, PageImage{Page: u.page, Mime: u.mime, Data: u.data,
+			HasEmbeddedImage: u.hasEmbeddedImage}, u.dpi)
 		if err != nil {
 			// SALVAGE. This used to return nil and lose the document, which on a
 			// two-page survey meant one looping bearing table discarded a page

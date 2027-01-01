@@ -306,12 +306,12 @@ func TestOCRCacheIsKeyedOnThePageImage(t *testing.T) {
 	ocr := NewOCR(stub)
 
 	img := PageImage{Page: 1, Mime: "image/png", Data: []byte("SAMEBYTES")}
-	if _, _, cached, err := s.ocrPageCached(context.Background(), ocr, img); err != nil || cached {
+	if _, _, cached, err := s.ocrPageCached(context.Background(), ocr, img, 0); err != nil || cached {
 		t.Fatalf("first read should miss the cache (cached=%v err=%v)", cached, err)
 	}
 	// Same bytes, different page number and document: still the same page.
 	again := PageImage{Page: 9, Mime: "image/png", Data: []byte("SAMEBYTES")}
-	txt, _, cached, err := s.ocrPageCached(context.Background(), ocr, again)
+	txt, _, cached, err := s.ocrPageCached(context.Background(), ocr, again, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestOCRCacheIsKeyedOnThePageImage(t *testing.T) {
 	}
 	// Different bytes must miss — a page that renders differently is a new page.
 	other := PageImage{Page: 1, Mime: "image/png", Data: []byte("OTHERBYTES")}
-	if _, _, cached, _ := s.ocrPageCached(context.Background(), ocr, other); cached {
+	if _, _, cached, _ := s.ocrPageCached(context.Background(), ocr, other, 0); cached {
 		t.Error("different page bytes hit the cache")
 	}
 }
@@ -488,7 +488,7 @@ func TestOCRCacheDoesNotStoreAnEmptyTranscription(t *testing.T) {
 	defer s.Close()
 	empty := &stubChatter{reply: "   \n  "}
 	if _, _, _, err := s.ocrPageCached(context.Background(), NewOCR(empty),
-		PageImage{Page: 1, Mime: "image/png", Data: []byte("BLANKPAGE")}); err != nil {
+		PageImage{Page: 1, Mime: "image/png", Data: []byte("BLANKPAGE")}, 0); err != nil {
 		t.Fatal(err)
 	}
 	var n int

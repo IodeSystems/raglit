@@ -54,7 +54,15 @@ type OCR struct {
 	// Recorded with each page reading so config and record agree on the
 	// policy actually used; it also keys the pool recipe.
 	Strategy string
-	Prompt   string // transcription instruction; "" → Prompt(PromptPlain)
+	// ReadStrategy is the full strategy block this OCR was built under
+	// (Descend, Tile, Hint, budgets, AutoDescend, When clauses), resolved
+	// per index by the host and populated by NewWorker from the same
+	// resolution that lands on Worker.Strategy. The ingest page-read
+	// (descend.go) consults it through OCR alone, so both call sites
+	// reach it without a signature change. Zero → no descent, today's
+	// single read on every page.
+	ReadStrategy StrategyConfig
+	Prompt       string // transcription instruction; "" → Prompt(PromptPlain)
 	// Collection is what the corpus owner says about reading THIS collection
 	// (Store.IndexHint) — appended to every reading prompt.
 	//

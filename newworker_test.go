@@ -116,6 +116,32 @@ func TestNewWorker_VisionSetsOCRAndSegmenter(t *testing.T) {
 	}
 }
 
+// The resolved strategy block lands on the OCR as well as the worker, so
+// the ingest page-read reaches it through OCR alone.
+func TestNewWorker_PopulatesOCRReadStrategy(t *testing.T) {
+	srv := propsServer(t, 8000)
+	s := testStore(t)
+	want := StrategyConfig{AutoDescend: true, Descend: 2, Tile: true, Hint: "bearings"}
+	w := NewWorker(s, Models{
+		Vision:           ModelRole{BaseURL: srv.URL + "/v1", Model: "vis"},
+		OCR:              noTesseract,
+		Strategy:         want,
+		StrategyResolved: true,
+		Channels:         NewChannels(),
+	}, nil)
+	if w.OCR == nil {
+		t.Fatal("no OCR with a vision model configured")
+	}
+	if got := w.OCR.ReadStrategy; !got.AutoDescend || got.Descend != want.Descend ||
+		!got.Tile || got.Hint != want.Hint {
+		t.Errorf("OCR.ReadStrategy = %+v, want %+v", got, want)
+	}
+	if got := w.Strategy; !got.AutoDescend || got.Descend != want.Descend ||
+		!got.Tile || got.Hint != want.Hint {
+		t.Errorf("Worker.Strategy = %+v, want %+v", got, want)
+	}
+}
+
 // An empty Segment role is the vision model on the vision endpoint, which is
 // what the segmenter always was.
 func TestNewWorker_SegmentDefaultsToVision(t *testing.T) {
