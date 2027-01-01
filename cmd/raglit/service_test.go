@@ -25,16 +25,26 @@ func normalizeNoteText(s string) string {
 	return strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "")), " ")
 }
 
+// missingDaemonKeyNotePhrases returns the daemon-key claims absent from
+// text, in phrase order. A text with no note at all misses every phrase.
+func missingDaemonKeyNotePhrases(text string) []string {
+	flat := normalizeNoteText(text)
+	var missing []string
+	for _, want := range daemonKeyNotePhrases {
+		if !strings.Contains(flat, want) {
+			missing = append(missing, want)
+		}
+	}
+	return missing
+}
+
 func checkDaemonKeyNote(t *testing.T, label, text string) {
 	t.Helper()
 	if strings.TrimSpace(text) == "" {
 		t.Fatalf("%s: empty text", label)
 	}
-	flat := normalizeNoteText(text)
-	for _, want := range daemonKeyNotePhrases {
-		if !strings.Contains(flat, want) {
-			t.Errorf("%s: daemon-key note lacks %q\ntext:\n%s", label, want, flat)
-		}
+	for _, want := range missingDaemonKeyNotePhrases(text) {
+		t.Errorf("%s: daemon-key note lacks %q\ntext:\n%s", label, want, normalizeNoteText(text))
 	}
 }
 
@@ -64,4 +74,11 @@ func readmeDaemonModeSection(t *testing.T) string {
 func TestDaemonKeyNoteInReadmeAndServiceHelp(t *testing.T) {
 	checkDaemonKeyNote(t, "README Daemon mode", readmeDaemonModeSection(t))
 	checkDaemonKeyNote(t, "raglit service help", captureStderr(t, serviceUsage))
+	// Absence case: a text with no daemon-key note must miss every phrase,
+	// so deleting the note from a surface fails the checks above.
+	for _, absent := range []string{"", "raglit service install --enable"} {
+		if missing := missingDaemonKeyNotePhrases(absent); len(missing) != len(daemonKeyNotePhrases) {
+			t.Errorf("note-free text %q: missing %d of %d phrases, want all %d", absent, len(missing), len(daemonKeyNotePhrases), len(daemonKeyNotePhrases))
+		}
+	}
 }
