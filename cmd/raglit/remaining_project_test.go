@@ -12,7 +12,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/iodesystems/raglit"
-	"github.com/iodesystems/raglit/internal/testlong"
 )
 
 // ingestInto ingests one document with the given number of fragments into
@@ -58,10 +57,6 @@ func wantHuma400(t *testing.T, what string, err error) {
 // P__I, never the plain I — notes (read/write/delete), upload, index
 // create, dir watches, the attest sweep, and the reembed-impact count.
 func TestNotesUploadLifecycleHonorProject(t *testing.T) {
-	// Two registries and six handler phases are slow under parallel
-	// landing load even though the test is fast idle.
-	p := testlong.Declare(t, "opens two registries and drives notes, upload, create, dir-watch, attest and reembed handlers under project=", "phases")
-	p.Total(6)
 	ctx := context.Background()
 	reg, err := raglit.OpenScopedRegistry(t.TempDir())
 	if err != nil {
@@ -103,7 +98,6 @@ func TestNotesUploadLifecycleHonorProject(t *testing.T) {
 			Page   int    `json:"page,omitempty" doc:"page this note is about; omit for the whole document"`
 		}{Body: "bad"}})
 	wantHuma400(t, "add note unresolvable project", err)
-	p.Step(1)
 
 	// Upload: the returned index is the namespaced one.
 	up, err := uploadOp(reg)(ctx, &uploadIn{Project: proj, Index: "default",
@@ -120,7 +114,6 @@ func TestNotesUploadLifecycleHonorProject(t *testing.T) {
 	if up.Body.Index != "myproj__default" {
 		t.Errorf("upload index = %q, want myproj__default", up.Body.Index)
 	}
-	p.Step(1)
 
 	// Create: project= makes myproj__code, not code.
 	if _, err := createIndexOp(reg)(ctx, &createIndexIn{Project: proj, Index: "code"}); err != nil {
@@ -129,7 +122,6 @@ func TestNotesUploadLifecycleHonorProject(t *testing.T) {
 	if !hasIndex(reg, "myproj__code") || hasIndex(reg, "code") {
 		t.Errorf("names after create with project: want myproj__code only, got %v", reg.Names())
 	}
-	p.Step(1)
 
 	// Dir watches: add through project= records the namespaced index, the
 	// list scopes by project, and removal through project= clears it.
@@ -160,7 +152,6 @@ func TestNotesUploadLifecycleHonorProject(t *testing.T) {
 	if gotW, err := listDirWatchesOp(reg, w)(ctx, &dirWatchesIn{Project: proj, Index: "default"}); err != nil || len(gotW.Body.Watches) != 0 {
 		t.Errorf("after project remove, watch list = %+v, err %v; want none", gotW, err)
 	}
-	p.Step(1)
 
 	// Attest sweep: project= sweeps only the namespaced index's documents.
 	writeDoc := func(name string) string {
@@ -188,7 +179,6 @@ func TestNotesUploadLifecycleHonorProject(t *testing.T) {
 	}
 	_, err = attestWriteReadingsOp(reg)(ctx, &attestSweepIn{Project: filepath.Join(t.TempDir(), "nope"), Index: "default"})
 	wantHuma400(t, "attest sweep unresolvable project", err)
-	p.Step(1)
 
 	// Reembed impact: project= counts only the project's indexes, in a
 	// fresh registry so fragment counts are exact.
@@ -217,7 +207,6 @@ func TestNotesUploadLifecycleHonorProject(t *testing.T) {
 	}
 	_, err = reembedImpactOp(reg2)(ctx, &reembedImpactIn{Project: filepath.Join(t.TempDir(), "nope"), EmbedModel: "new-model"})
 	wantHuma400(t, "reembed impact unresolvable project", err)
-	p.Step(1)
 }
 
 // TestRemainingHandlersNoProjectUnchanged proves the absence case for the
