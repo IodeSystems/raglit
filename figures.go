@@ -243,14 +243,17 @@ func (s *Store) SearchFiguresByImage(ctx context.Context, mime string, data []by
 // This delegates to it untouched, so the shipped default's ranking, scores,
 // and embedder calls are exactly as before and no image-query path activates.
 func (s *Store) SearchFiguresFusedPath(ctx context.Context, query, mime string, imageData []byte, pathPrefix string, limit int) ([]FigureHit, error) {
+	// Delegate before the empty-input guard: an aligned (or absent) image
+	// embedder must behave exactly like SearchFiguresPath, even when the
+	// caller supplied no image at all.
+	if s.imageEmbedder == nil || s.imageEmbedder.Aligned() {
+		return s.SearchFiguresPath(ctx, query, pathPrefix, limit)
+	}
 	if strings.TrimSpace(query) == "" || len(imageData) == 0 {
 		return nil, nil
 	}
 	if limit <= 0 {
 		limit = 10
-	}
-	if s.imageEmbedder == nil || s.imageEmbedder.Aligned() {
-		return s.SearchFiguresPath(ctx, query, pathPrefix, limit)
 	}
 	emb := s.textEmbedder()
 	if emb == nil {

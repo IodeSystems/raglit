@@ -379,6 +379,25 @@ func TestSearchFigures_AlignedDefaultUnchanged(t *testing.T) {
 	if tv.calls != calls+1 {
 		t.Fatalf("fused called the text embedder %d times (was %d), want exactly one", tv.calls, calls)
 	}
+	// No image supplied: still the plain text path, not an empty fusion.
+	figs, err = s.SearchFiguresFusedPath(ctx, "billing invoice", "image/png", nil, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ie.called != 0 {
+		t.Fatalf("aligned fused path without image called the image embedder %d times, want 0", ie.called)
+	}
+	if len(figs) != len(baseline) {
+		t.Fatalf("fused without image = %+v, want baseline %+v", figs, baseline)
+	}
+	for i := range baseline {
+		if figs[i] != baseline[i] {
+			t.Fatalf("fused-without-image hit %d = %+v, want identical to baseline %+v", i, figs[i], baseline[i])
+		}
+	}
+	if tv.calls != calls+2 {
+		t.Fatalf("fused without image called the text embedder %d times (was %d), want two total", tv.calls, calls)
+	}
 }
 
 // TestFuseFigureRRF_PerFigureAndPerDocument exercises the fusion directly:
