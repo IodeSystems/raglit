@@ -321,6 +321,28 @@ func TestSearchFiguresFusedPath_CombinesBothTowers(t *testing.T) {
 	if tv.calls != textCalls+1 || ie.called != imageCalls+1 {
 		t.Fatalf("fused called text %d (was %d) and image %d (was %d), want one each", tv.calls, textCalls, ie.called, imageCalls)
 	}
+	// pathPrefix constrains BOTH towers, not just one: only a.pdf figures
+	// survive, with the lead figure still carrying the summed document score.
+	figs, err = s.SearchFiguresFusedPath(ctx, "billing invoice", "image/png", []byte("PNGDATA"), "a", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(figs) != 2 {
+		t.Fatalf("prefixed fused = %+v, want the 2 a.pdf figures only", figs)
+	}
+	for _, f := range figs {
+		if f.Path != "a.pdf" {
+			t.Fatalf("prefixed fused = %+v, want only a.pdf", figs)
+		}
+	}
+	// Within the filtered pool a.pdf is rank 0 on both towers, so the lead
+	// figure carries 1/60+1/60 and the other keeps its single-list 1/60.
+	if math.Abs(figs[0].Score-2.0/60.0) > 1e-9 || math.Abs(figs[1].Score-1.0/60.0) > 1e-9 {
+		t.Fatalf("prefixed fused scores = %v, %v; want %v, %v", figs[0].Score, figs[1].Score, 2.0/60.0, 1.0/60.0)
+	}
+	if tv.calls != textCalls+2 || ie.called != imageCalls+2 {
+		t.Fatalf("prefixed fused called text %d and image %d, want two each total", tv.calls, ie.called)
+	}
 	// Absence: an empty input fuses nothing and embeds nothing.
 	if figs, err := s.SearchFiguresFusedPath(ctx, "billing invoice", "image/png", nil, "", 10); err != nil || figs != nil {
 		t.Fatalf("empty image = %v, %v; want nil, nil", figs, err)
@@ -328,7 +350,7 @@ func TestSearchFiguresFusedPath_CombinesBothTowers(t *testing.T) {
 	if figs, err := s.SearchFiguresFusedPath(ctx, "", "image/png", []byte("PNGDATA"), "", 10); err != nil || figs != nil {
 		t.Fatalf("empty query = %v, %v; want nil, nil", figs, err)
 	}
-	if tv.calls != textCalls+1 || ie.called != imageCalls+1 {
+	if tv.calls != textCalls+2 || ie.called != imageCalls+2 {
 		t.Fatalf("empty inputs called an embedder: text %d, image %d", tv.calls, ie.called)
 	}
 }
