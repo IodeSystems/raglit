@@ -380,3 +380,38 @@ func TestSearchFigures_AlignedDefaultUnchanged(t *testing.T) {
 		t.Fatalf("fused called the text embedder %d times (was %d), want exactly one", tv.calls, calls)
 	}
 }
+
+// TestFuseFigureRRF_PerFigureAndPerDocument exercises the fusion directly:
+// the path-level test ranks disjoint figure sets (one vector per figure),
+// so it cannot reach a figure ranked by both towers. Here a1 is top in
+// both lists, a2 is a second figure for the same document, and the lead
+// figure must carry the document's summed best-rank score while a2 keeps
+// only its own single-list score.
+func TestFuseFigureRRF_PerFigureAndPerDocument(t *testing.T) {
+	text := []FigureHit{
+		{Path: "a.pdf", MediaID: 1},
+		{Path: "a.pdf", MediaID: 2},
+		{Path: "b.pdf", MediaID: 3},
+	}
+	image := []FigureHit{
+		{Path: "a.pdf", MediaID: 1},
+		{Path: "c.pdf", MediaID: 4},
+	}
+	got := fuseFigureRRF(text, image, 10)
+	if len(got) != 4 {
+		t.Fatalf("fused = %+v, want 4 hits", got)
+	}
+	wantOrder := []struct {
+		path string
+		id   int64
+	}{{"a.pdf", 1}, {"a.pdf", 2}, {"c.pdf", 4}, {"b.pdf", 3}}
+	wantScore := []float64{2.0 / 60.0, 1.0 / 61.0, 1.0 / 61.0, 1.0 / 62.0}
+	for i, w := range wantOrder {
+		if got[i].Path != w.path || got[i].MediaID != w.id || math.Abs(got[i].Score-wantScore[i]) > 1e-9 {
+			t.Fatalf("fused[%d] = %+v, want %s/%d score %v (full: %+v)", i, got[i], w.path, w.id, wantScore[i], got)
+		}
+	}
+	if got := fuseFigureRRF(nil, nil, 10); got != nil {
+		t.Fatalf("fuseFigureRRF(nil, nil) = %+v, want nil", got)
+	}
+}
