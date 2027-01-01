@@ -1,9 +1,11 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -130,5 +132,189 @@ func TestSplitUnitWordsUndoesQuoteUnit(t *testing.T) {
 	got, err := splitUnitWords(strings.Join(q, " "))
 	if err != nil || !reflect.DeepEqual(got, in) {
 		t.Errorf("splitUnitWords = %q, %v; want %q", got, err, in)
+	}
+}
+
+// TestDoctorEnvOnlyKeyWarning is the composition test for the env-only-key
+// warning: a current unit is written under a TempDir HOME, checkUnit reads
+// its Environment= lines back, and both the pure analysis and the text-path
+// doctorUnit print are asserted. The warning fires only when the key is
+// non-empty in this process, absent or empty in the unit, and rescued by
+// neither an inline api_key nor a readable non-empty api_key_file — and
+// only for a set role, and only when a unit was read at all.
+func TestDoctorEnvOnlyKeyWarning(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("checkUnit only reads a systemd unit on Linux")
+	}
+	const envName = "RAGLIT_TEST_DOCTOR_KEY"
+	strPtr := func(s string) *string { return &s }
+	cases := []struct {
+		name       string
+		role       string // role the provider is set on; "" means unset
+		model      string
+		provider   raglit.Provider
+		doctorEnv  *string // nil: unset in the doctor process
+		unitEnvs   []string
+		noUnit     bool
+		wantWarn   bool
+		keyContent string // contents for a provider APIKeyFile of "@keyfile"
+	}{
+		{
+			name: "envOnlyWarns", role: "embed", model: "embed-model",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKeyEnv: envName},
+			doctorEnv: strPtr("env-secret"), unitEnvs: []string{"OTHER=1"}, wantWarn: true,
+		},
+		{
+			name: "visionEnvOnlyWarnsNamingVision", role: "vision", model: "vision-model",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKeyEnv: envName},
+			doctorEnv: strPtr("env-secret"), unitEnvs: nil, wantWarn: true,
+		},
+		{
+			name: "audioEnvOnlyWarnsNamingAudio", role: "audio", model: "audio-model",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKeyEnv: envName},
+			doctorEnv: strPtr("env-secret"), unitEnvs: nil, wantWarn: true,
+		},
+		{
+			name: "unitExportsKey", role: "embed", model: "embed-model",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKeyEnv: envName},
+			doctorEnv: strPtr("env-secret"), unitEnvs: []string{envName + "=unit-secret"},
+		},
+		{
+			name: "unitExportsEmptyValueWarns", role: "embed", model: "embed-model",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKeyEnv: envName},
+			doctorEnv: strPtr("env-secret"), unitEnvs: []string{envName + "="}, wantWarn: true,
+		},
+		{
+			name: "inlineKey", role: "embed", model: "embed-model",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKey: "inline", APIKeyEnv: envName},
+			doctorEnv: strPtr("env-secret"), unitEnvs: nil,
+		},
+		{
+			name: "keyFileRescues", role: "embed", model: "embed-model",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKeyEnv: envName, APIKeyFile: "@keyfile"},
+			doctorEnv: strPtr("env-secret"), unitEnvs: nil, keyContent: "file-secret\n",
+		},
+		{
+			name: "emptyKeyFileWarns", role: "embed", model: "embed-model",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKeyEnv: envName, APIKeyFile: "@keyfile"},
+			doctorEnv: strPtr("env-secret"), unitEnvs: nil, keyContent: "  \n", wantWarn: true,
+		},
+		{
+			name: "missingKeyFileWarns", role: "embed", model: "embed-model",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKeyEnv: envName, APIKeyFile: "@missing"},
+			doctorEnv: strPtr("env-secret"), unitEnvs: nil, wantWarn: true,
+		},
+		{
+			name: "unsetInDoctor", role: "embed", model: "embed-model",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKeyEnv: envName},
+			doctorEnv: nil, unitEnvs: nil,
+		},
+		{
+			name: "unsetRole", role: "embed", model: "",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKeyEnv: envName},
+			doctorEnv: strPtr("env-secret"), unitEnvs: nil,
+		},
+		{
+			name: "noUnitInstalled", role: "embed", model: "embed-model",
+			provider:  raglit.Provider{BaseURL: "https://example.test/v1", APIKeyEnv: envName},
+			doctorEnv: strPtr("env-secret"), noUnit: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			if tc.doctorEnv == nil {
+				old, had := os.LookupEnv(envName)
+				if err := os.Unsetenv(envName); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if had {
+						os.Setenv(envName, old)
+					} else {
+						os.Unsetenv(envName)
+					}
+				})
+			} else {
+				t.Setenv(envName, *tc.doctorEnv)
+			}
+			provider := tc.provider
+			switch provider.APIKeyFile {
+			case "@keyfile":
+				f := filepath.Join(t.TempDir(), "key")
+				if err := os.WriteFile(f, []byte(tc.keyContent), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				provider.APIKeyFile = f
+			case "@missing":
+				provider.APIKeyFile = filepath.Join(t.TempDir(), "absent-key")
+			}
+			cfg := raglit.Config{Providers: map[string]raglit.Provider{"prov": provider}}
+			switch tc.role {
+			case "embed":
+				cfg.EmbedProvider, cfg.EmbedModel = "prov", tc.model
+			case "vision":
+				cfg.VisionProvider, cfg.VisionModel = "prov", tc.model
+			case "audio":
+				cfg.AudioProvider, cfg.AudioModel = "prov", tc.model
+			}
+
+			if !tc.noUnit {
+				dir := filepath.Join(home, ".config", "systemd", "user")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				unit := renderUnit("/opt/raglit", []string{"--addr", "127.0.0.1:7420"}, tc.unitEnvs)
+				if err := os.WriteFile(filepath.Join(dir, "raglit.service"), []byte(unit), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c, ok, err := checkUnit("raglit")
+			if tc.noUnit {
+				if ok || err != nil {
+					t.Fatalf("checkUnit with no unit: ok=%v err=%v, want ok=false err=nil", ok, err)
+				}
+			} else {
+				if !ok || err != nil {
+					t.Fatalf("checkUnit: ok=%v err=%v", ok, err)
+				}
+				if !reflect.DeepEqual(c.envs, tc.unitEnvs) {
+					t.Fatalf("checkUnit envs = %q, want %q", c.envs, tc.unitEnvs)
+				}
+				got := envOnlyKeyWarnings(cfg, c.envs)
+				if tc.wantWarn {
+					if len(got) != 1 {
+						t.Fatalf("envOnlyKeyWarnings = %q, want one warning", got)
+					}
+					for _, want := range []string{tc.role, envName, "api_key_file", "raglit service install --env " + envName + "="} {
+						if !strings.Contains(got[0], want) {
+							t.Errorf("warning %q does not name %q", got[0], want)
+						}
+					}
+				} else if len(got) != 0 {
+					t.Errorf("envOnlyKeyWarnings = %q, want no warning", got)
+				}
+			}
+
+			// The text path: doctorUnit prints the warning exactly when the
+			// pure analysis says so, and prints nothing at all with no unit.
+			oldStdout := os.Stdout
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			os.Stdout = w
+			doctorUnit(cfg, false)
+			w.Close()
+			os.Stdout = oldStdout
+			out, _ := io.ReadAll(r)
+			if tc.wantWarn && !strings.Contains(string(out), "api_key_file") {
+				t.Errorf("doctorUnit output %q has no env-only-key warning", out)
+			}
+			if !tc.wantWarn && strings.Contains(string(out), "api_key_file") {
+				t.Errorf("doctorUnit output %q has an env-only-key warning, want none", out)
+			}
+		})
 	}
 }

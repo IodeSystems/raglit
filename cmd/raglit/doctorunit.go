@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/iodesystems/raglit"
 )
 
 // The installed systemd unit, checked against what `service install` writes
@@ -20,6 +22,11 @@ import (
 type unitCheck struct {
 	path, have, want string
 	reasons          []string
+	// envs are the unit's Environment= values ("NAME=value"), as parsed
+	// from have. Kept so the env-only-key check can ask whether the unit
+	// exports a provider's api_key_env; renderUnit re-uses them verbatim,
+	// so a --fix-unit rewrite preserves them.
+	envs []string
 }
 
 // singleDashLong matches a long flag written with one dash: -addr, -embed=true.
@@ -60,6 +67,7 @@ func checkUnit(name string) (c unitCheck, ok bool, err error) {
 	if err != nil {
 		return c, true, err
 	}
+	c.envs = envs
 	fixed := posixArgs(args)
 	c.want = renderUnit(execPath, fixed, envs)
 	if c.have == c.want {
@@ -140,12 +148,24 @@ func splitUnitWords(s string) ([]string, error) {
 
 // doctorUnit prints the unit check and, with fix, rewrites the unit and
 // reloads systemd. The running daemon keeps its old arguments until restarted.
-func doctorUnit(fix bool) {
+//
+// It also warns about a provider key that only this shell can see: a
+// systemd unit does not inherit the shell's environment, so an api_key_env
+// that resolves here but is absent from the unit's Environment= lines is
+// invisible to the daemon. This runs only on the text path — runDoctor
+// returns before calling it for --json — and only when a unit was read:
+// no unit, non-Linux, or an unparseable unit means no warning.
+func doctorUnit(cfg raglit.Config, fix bool) {
 	c, ok, err := checkUnit(serviceUnitName)
 	if !ok && err == nil {
 		return
 	}
 	fmt.Printf("\nservice unit (%s):\n", c.path)
+	if err == nil {
+		for _, w := range envOnlyKeyWarnings(cfg, c.envs) {
+			fmt.Printf("  ⚠ %s\n", w)
+		}
+	}
 	switch {
 	case err != nil:
 		fmt.Printf("  ✗ %v\n", err)
@@ -167,4 +187,79 @@ func doctorUnit(fix bool) {
 		}
 		fmt.Println("  ✓ rewritten; the daemon runs the old arguments until: raglit service restart")
 	}
+}
+
+// envOnlyKeyWarnings returns one warning per set role whose provider key
+// reaches this process only through api_key_env and cannot reach the daemon:
+// no inline api_key, the var is non-empty here, no readable non-empty
+// api_key_file rescues it, and no unit Environment= line exports the var
+// with a non-empty value. It is pure in cfg and the unit's Environment=
+// values — the caller decides whether a unit was readable at all.
+//
+// Roles are the model-set ones buildSetupSummary reports (embed, vision,
+// segment, identity, audio): a role with no model does not call its
+// provider, and a role with no named provider uses the legacy inline
+// base_url/api_key, which always reaches the daemon. The same provider
+// serving several set roles warns once per role, since each role is a
+// separate place the daemon will fail.
+func envOnlyKeyWarnings(cfg raglit.Config, envs []string) []string {
+	roles := []struct{ name, provider, model string }{
+		{"embed", cfg.EmbedProvider, cfg.EmbedModel},
+		{"vision", cfg.VisionProvider, cfg.VisionModel},
+		{"segment", cfg.SegmentProvider, cfg.SegmentModel},
+		{"identity", cfg.IdentityProvider, cfg.IdentityModel},
+		{"audio", cfg.AudioProvider, cfg.AudioModel},
+	}
+	var warnings []string
+	for _, r := range roles {
+		if r.model == "" || r.provider == "" {
+			continue
+		}
+		p, found := cfg.Providers[r.provider]
+		if !found || p.APIKey != "" || p.APIKeyEnv == "" {
+			continue
+		}
+		if strings.TrimSpace(os.Getenv(p.APIKeyEnv)) == "" {
+			continue
+		}
+		if unitExportsEnv(envs, p.APIKeyEnv) || apiKeyFileHasKey(p.APIKeyFile) {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf(
+			"%s: provider key %s is only in this shell's environment — the installed unit does not export it, so the daemon will not see it; set api_key_file on the provider, or re-install with `raglit service install --env %s=…`",
+			r.name, p.APIKeyEnv, p.APIKeyEnv))
+	}
+	return warnings
+}
+
+// unitExportsEnv reports whether an Environment= value ("NAME=value")
+// exports name with a non-empty value. An empty or whitespace-only value
+// does not rescue the key, and neither does a line for a different name.
+func unitExportsEnv(envs []string, name string) bool {
+	for _, e := range envs {
+		k, v, found := strings.Cut(e, "=")
+		if !found || strings.TrimSpace(k) != name {
+			continue
+		}
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if v != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// apiKeyFileHasKey reports whether path reads as a non-empty key, using
+// Provider.Key's file rule ("~/" is the home directory). "" means no file.
+func apiKeyFileHasKey(path string) bool {
+	if path == "" {
+		return false
+	}
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		if h, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(h, rest)
+		}
+	}
+	b, err := os.ReadFile(path)
+	return err == nil && strings.TrimSpace(string(b)) != ""
 }

@@ -220,7 +220,7 @@ func runDoctor(args []string) error {
 	default:
 		fmt.Println("  ✗ OCR unavailable: configure a vision_model and/or a cheap_engine")
 	}
-	doctorUnit(*fixUnit)
+	doctorUnit(cfg, *fixUnit)
 	doctorPlist(*fixPlist)
 	return nil
 }
