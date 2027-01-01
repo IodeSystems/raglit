@@ -256,6 +256,148 @@ func TestSearchFiguresByImage_OverlayReadsParentImageSpace(t *testing.T) {
 	}
 }
 
+// TestSearchFiguresByImage_InMemoryLocalImageSpace: the in-memory image
+// query on a parentless store (no file, no overlay) reads only the space
+// the tower writes — space='image' unaligned, 'image-aligned' aligned —
+// with text and cross-space decoys excluded. A missing image embedder is
+// an error; empty data returns nil without an embedder call. This is the
+// local counterpart of the file-based SearchFiguresByImagePath cases.
+func TestSearchFiguresByImage_InMemoryLocalImageSpace(t *testing.T) {
+	newStore := func() *Store {
+		s := openMem(t)
+		if _, err := s.db.Exec(`INSERT INTO documents(path,title,added_at) VALUES('d.pdf','D',1)`); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	match := []float32{1, 0, 0} // stubImageEmbedder's vector
+	opposite := []float32{-1, 0, 0}
+
+	t.Run("unaligned reads image space only", func(t *testing.T) {
+		s := newStore()
+		ie := &stubImageEmbedder{aligned: false}
+		s.SetImageEmbedder(ie) // no text embedder: the image tower alone serves it
+		insertFigureVec(t, s, 1, spaceImage, match)
+		insertFigureVec(t, s, 2, spaceImage, opposite)
+		insertFigureVec(t, s, 3, spaceText, match)         // decoy: text-query space
+		insertFigureVec(t, s, 4, spaceImageAligned, match) // decoy: aligned space
+		figs, err := s.SearchFiguresByImage(context.Background(), "image/png", []byte("PNGDATA"), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ie.called != 1 {
+			t.Fatalf("image embedder called %d times, want 1", ie.called)
+		}
+		if len(figs) != 2 {
+			t.Fatalf("want 2 hits (image space only), got %d: %+v", len(figs), figs)
+		}
+		if figs[0].Page != 1 || figs[0].Score != 1 || figs[0].Path != "d.pdf" {
+			t.Fatalf("top hit = %+v, want page 1 of d.pdf score 1", figs[0])
+		}
+		if figs[1].Page != 2 || figs[1].Score != -1 {
+			t.Fatalf("second hit = %+v, want page 2 score -1", figs[1])
+		}
+	})
+
+	t.Run("aligned reads image-aligned only", func(t *testing.T) {
+		s := newStore()
+		s.SetImageEmbedder(&stubImageEmbedder{aligned: true})
+		insertFigureVec(t, s, 1, spaceImage, match)        // decoy: unaligned space
+		insertFigureVec(t, s, 2, spaceImageAligned, match) // the aligned tower's space
+		insertFigureVec(t, s, 3, spaceText, match)         // decoy: text-query space
+		figs, err := s.SearchFiguresByImage(context.Background(), "image/png", []byte("PNGDATA"), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(figs) != 1 || figs[0].Page != 2 || figs[0].Score != 1 {
+			t.Fatalf("want just the image-aligned figure (page 2, score 1), got %+v", figs)
+		}
+	})
+
+	t.Run("no image embedder errors", func(t *testing.T) {
+		s := newStore()
+		if _, err := s.SearchFiguresByImage(context.Background(), "image/png", []byte("PNGDATA"), 10); err == nil {
+			t.Fatal("expected error without an image embedder")
+		}
+	})
+
+	t.Run("empty data returns nil without an embedder call", func(t *testing.T) {
+		s := newStore()
+		ie := &stubImageEmbedder{aligned: false}
+		s.SetImageEmbedder(ie)
+		insertFigureVec(t, s, 1, spaceImage, match)
+		if figs, err := s.SearchFiguresByImage(context.Background(), "image/png", nil, 10); err != nil || figs != nil {
+			t.Fatalf("empty data = %v, %v; want nil, nil", figs, err)
+		}
+		if ie.called != 0 {
+			t.Fatalf("empty data called the embedder %d times, want 0", ie.called)
+		}
+	})
+}
+
+// TestSearchFiguresByImage_GrandparentOverlayRecursion: a three-layer
+// chain (grandparent -> parent -> leaf) reads space='image' vectors two
+// parent levels up, reusing the query vector embedded once by the leaf.
+// Text and image-aligned decoys with the stub's vector are excluded at
+// every level, and the grandparent, middle-layer and leaf hits merge and
+// re-rank by score — not by layer.
+func TestSearchFiguresByImage_GrandparentOverlayRecursion(t *testing.T) {
+	newLayer := func(path string) *Store {
+		s := openMem(t)
+		if _, err := s.db.Exec(`INSERT INTO documents(path,title,added_at) VALUES(?,?,1)`, path, path); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	match := []float32{1, 0, 0} // stubImageEmbedder's vector
+
+	grandparent := newLayer("grandparent.pdf")
+	insertFigureVec(t, grandparent, 1, spaceImage, match)        // score 1: top, two levels up
+	insertFigureVec(t, grandparent, 2, spaceText, match)         // decoy: text-query space
+	insertFigureVec(t, grandparent, 3, spaceImageAligned, match) // decoy: aligned space
+
+	parent := newLayer("parent.pdf")
+	insertFigureVec(t, parent, 1, spaceImage, []float32{0.6, 0.8, 0}) // score 0.6
+	insertFigureVec(t, parent, 2, spaceText, match)                   // decoy: text-query space
+	insertFigureVec(t, parent, 3, spaceImageAligned, match)           // decoy: aligned space
+	parent.parent = grandparent
+
+	leaf := newLayer("leaf.pdf")
+	insertFigureVec(t, leaf, 1, spaceImage, []float32{0, 1, 0}) // score 0
+	insertFigureVec(t, leaf, 2, spaceText, match)               // decoy: text-query space
+	insertFigureVec(t, leaf, 3, spaceImageAligned, match)       // decoy: aligned space
+	leaf.parent = parent
+	ie := &stubImageEmbedder{aligned: false}
+	leaf.SetImageEmbedder(ie) // only the leaf has an embedder: parents must reuse qv
+
+	figs, err := leaf.SearchFiguresByImage(context.Background(), "image/png", []byte("PNGDATA"), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ie.called != 1 {
+		t.Fatalf("image embedder called %d times, want 1 (leaf only)", ie.called)
+	}
+	if len(figs) != 3 {
+		t.Fatalf("want 3 hits (one image-space figure per layer, no decoys), got %d: %+v", len(figs), figs)
+	}
+	if figs[0].Path != "grandparent.pdf" || figs[0].Page != 1 || figs[0].Score != 1 {
+		t.Fatalf("top hit = %+v, want grandparent.pdf page 1 score 1", figs[0])
+	}
+	if figs[1].Path != "parent.pdf" || figs[1].Page != 1 || math.Abs(figs[1].Score-0.6) > 1e-6 {
+		t.Fatalf("second hit = %+v, want parent.pdf page 1 score 0.6", figs[1])
+	}
+	if figs[2].Path != "leaf.pdf" || figs[2].Page != 1 || figs[2].Score != 0 {
+		t.Fatalf("third hit = %+v, want leaf.pdf page 1 score 0", figs[2])
+	}
+
+	if figs, err := leaf.SearchFiguresByImage(context.Background(), "image/png", nil, 10); err != nil || figs != nil {
+		t.Fatalf("empty data = %v, %v; want nil, nil", figs, err)
+	}
+	if ie.called != 1 {
+		t.Fatalf("empty data called the embedder: %d calls, want still 1", ie.called)
+	}
+}
+
 // TestSearchFiguresFusedPath_CombinesBothTowers: with an unaligned image
 // tower, the text ranking (b.pdf top, a.pdf second) and the image ranking
 // (a.pdf top, c.pdf second) are disjoint figure sets. Fusion must put a.pdf
