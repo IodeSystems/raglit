@@ -249,6 +249,14 @@ raglit search --daemon http://host:7420 "…"   # or RAGLIT_DAEMON / config daem
 raglit daemon --stop                    # signal the running daemon to shut down
 ```
 
+**Daemon LLM key:** a systemd unit does not inherit shell environment, so a key
+exported only in your shell does not reach the daemon. Give the daemon the
+LLM key via a provider `api_key_file`, or via the unit environment with
+`--env VAR=…` (rendered as `Environment=` in the unit). `raglit doctor` flags
+an env-only key that the installed unit cannot see. Legacy distinction: a
+top-level `api_key` in `config.json` is inline and reaches the daemon; a
+shell-only `$RAGLIT_LLM_KEY` covers CLI flags only.
+
 Because that one daemon serves every project, each client namespaces its indexes
 by the config's **`project`** name: the daemon index is `<project>__<local>`, and a
 project's "search all" is scoped to `<project>__*` — so two repos both using

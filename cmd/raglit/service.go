@@ -48,6 +48,14 @@ install flags:
   --enable        start at login
   --start         start it now
 
+Daemon LLM key: a systemd unit does not inherit shell environment, so a key
+exported only in your shell does not reach the daemon. Give the daemon the
+LLM key via a provider api_key_file, or via the unit environment with
+--env VAR=… (rendered as Environment= in the unit). raglit doctor flags
+an env-only key that the installed unit cannot see. Legacy distinction: a
+top-level api_key in config.json is inline and reaches the daemon; a
+shell-only $RAGLIT_LLM_KEY covers CLI flags only.
+
 Everything after -- is passed to 'raglit daemon' verbatim and is validated
 before the unit is written:
 
